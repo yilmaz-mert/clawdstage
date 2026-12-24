@@ -2,6 +2,10 @@
 
 How another program, such as Vanta Deck, runs ClawdStage in the background and talks to it.
 
+## Ship
+
+Every [release](https://github.com/yilmaz-mert/clawdstage/releases) holds the program and, in `SHA256SUMS.txt`, its checksum. If you pass the program on, pass on `THIRD-PARTY-LICENSES.txt` and `RUST-STANDARD-LIBRARY-LICENSES.html` from the same release (from v0.0.2 on) and ClawdStage's own [LICENSE](../LICENSE) with it.
+
 ## Start
 
 ```text

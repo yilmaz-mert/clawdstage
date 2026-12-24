@@ -9,6 +9,7 @@ Windows-only Rust app that shows coding-agent activity as Discord Rich Presence.
 ./scripts/cargo.ps1 test --workspace
 ./scripts/cargo.ps1 run -p spritegen '--' pictures assets/v1              # redraw the GIFs
 ./scripts/cargo.ps1 run -p spritegen '--' icons crates/clawdstage/icons   # redraw the icons
+./scripts/licences.ps1 target/licences                                    # licences for a release
 ```
 Quote the `'--'`: PowerShell drops a bare one. Plain `cargo` may fail with `LNK1104: msvcrt.lib` when an incomplete Visual Studio is found first; the script loads a complete one. A change is done when all three checks pass.
 
@@ -16,7 +17,7 @@ Quote the `'--'`: PowerShell drops a bare one. Plain `cargo` may fail with `LNK1
 - `crates/clawdstage-core`: everything that can be tested without a window. `identity.rs` is the only place for the app name, the Discord application ID and the image address.
 - `crates/clawdstage-core/src/page.rs` and `page/`: the control API and the settings page on top of it, served on a port and with a key that are new at every start. Plain HTML, CSS and JS, compiled in. All its words are in `texts.json`, in English and Turkish; a test compares the two.
 - `docs/managed-api.md`: the contract with programs that run `clawdstage-cli managed`. A change to the API, the greeting on stdout or the way it ends is a change to this file, and may break them.
-- `.github/workflows/release.yml`: a tag `v<version>` becomes a GitHub Release. The tag has to be the version of `Cargo.toml`.
+- `.github/workflows/release.yml`: a tag `v<version>` becomes a GitHub Release. The tag has to be the version of `Cargo.toml`. Published files are never replaced: Vanta Deck checks their checksums.
 - `crates/clawdstage`: two programs around one library. `clawdstage` is the icon by the clock (`tray.rs`, no console, logs to a file); `clawdstage-cli` is the same work in a terminal.
 - `tools/spritegen`: draws the animated GIFs and the icons.
 

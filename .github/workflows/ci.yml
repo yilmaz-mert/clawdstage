@@ -1,5 +1,5 @@
 # Every push to main and every pull request: format, clippy and tests on Windows with the Rust
-# version of rust-toolchain.toml, cargo-deny against deny.toml, zizmor on the workflows.
+# version of rust-toolchain.toml, a licence text for every library, cargo-deny against deny.toml, zizmor on the workflows.
 # Read-only: no secrets. Actions are pinned to commit SHAs.
 name: CI
 
@@ -38,6 +38,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      - run: ./scripts/licences.ps1 target/licences
 
   deny:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 # A tag `v<version of Cargo.toml>` becomes a GitHub Release: the program for people, the one for Vanta
-# Deck (docs/managed-api.md) and their checksums. No cache, so nothing older can end up in a release.
+# Deck (docs/managed-api.md), the licences of what is inside them, and checksums. No cache, so nothing older can end up in a release.
 # Only the release job may write, and only its last step gets the token. Actions are pinned to commit SHAs.
 name: Release
 
@@ -70,8 +70,9 @@ jobs:
               throw "$name.exe needs the Visual C++ Redistributable"
             }
           }
+          ./scripts/licences.ps1 dist
           # As sha256sum writes it: lower case, two spaces, line feeds.
-          $lines = Get-ChildItem dist -Filter *.exe | Sort-Object Name | ForEach-Object {
+          $lines = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)`n"
           }
           [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", -join $lines)
@@ -84,5 +85,7 @@ jobs:
           gh release create $env:GITHUB_REF_NAME --verify-tag --title "ClawdStage $env:GITHUB_REF_NAME" --generate-notes `
             dist/clawdstage-x86_64-pc-windows-msvc.exe `
             dist/clawdstage-cli-x86_64-pc-windows-msvc.exe `
+            dist/THIRD-PARTY-LICENSES.txt `
+            dist/RUST-STANDARD-LIBRARY-LICENSES.html `
             dist/SHA256SUMS.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
