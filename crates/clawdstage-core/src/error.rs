@@ -1,0 +1,31 @@
+//! The one error type of the core.
+
+pub type AppResult<T> = Result<T, AppError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("Discord is not running (no IPC pipe answered)")]
+    DiscordNotFound,
+
+    #[error("Discord closed the connection: {0}")]
+    DiscordClosed(String),
+
+    #[error("Discord did not answer in time")]
+    DiscordTimeout,
+
+    /// Discord read the command and refused it. The connection is still good.
+    #[error("Discord refused the command ({code}): {message}")]
+    DiscordRefused { code: i64, message: String },
+
+    #[error("unexpected data from Discord: {0}")]
+    DiscordProtocol(&'static str),
+
+    #[error("{0}")]
+    InvalidInput(String),
+}

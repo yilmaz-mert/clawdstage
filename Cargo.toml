@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/clawdstage-core", "crates/clawdstage", "tools/spritegen"]
+default-members = ["crates/clawdstage"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/yilmaz-mert/clawdstage"
+publish = false
+
+[workspace.dependencies]
+clawdstage-core = { path = "crates/clawdstage-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# No panicking shortcuts: errors travel with `?` and `AppError`, in tests too.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+# Logging goes through `tracing`. Tests may print (`clippy.toml`).
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
