@@ -1,7 +1,7 @@
 //! The card itself. Discord rejects a whole update for one bad field, so every value is brought
 //! within its limits here and an empty one is left out.
 
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{AppError, AppResult};
 
@@ -10,7 +10,9 @@ const MIN_TEXT: usize = 2;
 const MAX_TEXT: usize = 128;
 const MAX_URL: usize = 256;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Serialized as a word in our settings; Discord gets [`ActivityType::code`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ActivityType {
     #[default]
     Playing,

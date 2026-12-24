@@ -1,0 +1,159 @@
+//! `clawdstage hooks`: the user's consent to hooks in Claude Code's settings, and a look at them.
+//!
+//! The hooks themselves come and go with `clawdstage run`: left behind, every event would show an
+//! error in Claude Code.
+
+use std::{fs, path::PathBuf, process::Command};
+
+use clawdstage_core::{
+    AppError, AppResult, server,
+    settings::{Settings, config_dir, write_atomic},
+    sources::claude::{self, MIN_VERSION, install},
+};
+
+/// The files behind the hooks.
+pub struct Places {
+    pub settings: PathBuf,
+    pub claude_dir: PathBuf,
+    pub claude_settings: PathBuf,
+    pub backup: PathBuf,
+    token: PathBuf,
+}
+
+impl Places {
+    pub fn find() -> AppResult<Self> {
+        let ours = config_dir()?;
+        let claude_dir = claude::config_dir()?;
+        Ok(Self {
+            settings: ours.join("settings.json"),
+            claude_settings: claude_dir.join("settings.json"),
+            claude_dir,
+            backup: ours.join("claude-settings.backup.json"),
+            token: ours.join("hook-token"),
+        })
+    }
+
+    /// The token of this installation. It only lets its holder report events.
+    pub fn token(&self) -> AppResult<String> {
+        match fs::read_to_string(&self.token) {
+            Ok(token)
+                if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                Ok(token)
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => {
+                let token = server::new_token()?;
+                write_atomic(&self.token, token.as_bytes())?;
+                Ok(token)
+            }
+        }
+    }
+}
+
+pub fn run(args: &[String]) -> AppResult<()> {
+    let places = Places::find()?;
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["install"] => {
+            let mut settings = Settings::load(&places.settings)?;
+            check_version()?;
+            settings.manage_hooks = true;
+            settings.save(&places.settings)?;
+            warn_about_obstacles(&places, settings.port)?;
+            tracing::info!(
+                "from now on `clawdstage run` adds its hooks to {} and takes them out when it ends",
+                places.claude_settings.display()
+            );
+        }
+        ["uninstall"] => {
+            // First the hooks: they must go even if our own settings cannot be read.
+            install::remove(&places.claude_settings)?;
+            let mut settings = Settings::load(&places.settings)?;
+            settings.manage_hooks = false;
+            settings.save(&places.settings)?;
+            tracing::info!(
+                "no ClawdStage hooks are left in {}",
+                places.claude_settings.display()
+            );
+        }
+        ["status"] => {
+            let settings = Settings::load(&places.settings)?;
+            let hooks = install::status(&places.claude_settings, settings.port, &places.token()?)?;
+            tracing::info!(
+                ?hooks,
+                allowed = settings.manage_hooks,
+                "{}",
+                places.claude_settings.display()
+            );
+            warn_about_obstacles(&places, settings.port)?;
+        }
+        _ => {
+            return Err(AppError::InvalidInput(
+                "usage: clawdstage hooks install|uninstall|status".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn warn_about_obstacles(places: &Places, port: u16) -> AppResult<()> {
+    for obstacle in install::obstacles(&places.claude_settings, port)? {
+        tracing::warn!("Claude Code will not call us: {obstacle}");
+    }
+    Ok(())
+}
+
+/// Only the terminal's Claude Code can be asked; VS Code brings its own, which updates itself.
+fn check_version() -> AppResult<()> {
+    let answer = Command::new("cmd")
+        .args(["/d", "/c", "claude --version"])
+        .output()?;
+    let text = String::from_utf8_lossy(&answer.stdout);
+    match parse_version(&text) {
+        Some(version) if version < MIN_VERSION => {
+            let (major, minor, patch) = MIN_VERSION;
+            Err(AppError::InvalidInput(format!(
+                "Claude Code {} is too old: update it to {major}.{minor}.{patch} or later",
+                text.trim()
+            )))
+        }
+        Some(_) => Ok(()),
+        None => {
+            tracing::info!(
+                "no Claude Code found for the terminal; the one in VS Code works on its own"
+            );
+            Ok(())
+        }
+    }
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut numbers = text
+        .split_whitespace()
+        .next()?
+        .split('.')
+        .map(|part| part.parse().ok());
+    Some((numbers.next()??, numbers.next()??, numbers.next()??))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert_eq!(
+            parse_version("2.1.358 (Claude Code)\r\n"),
+            Some((2, 1, 358))
+        );
+        assert!(parse_version("2.1.99").is_some_and(|version| version < MIN_VERSION));
+        assert!(parse_version("2.10.0").is_some_and(|version| version > MIN_VERSION));
+        assert_eq!(parse_version("'claude' is not recognized"), None);
+        assert_eq!(parse_version(""), None);
+    }
+}

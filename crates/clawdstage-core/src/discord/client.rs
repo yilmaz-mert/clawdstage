@@ -176,30 +176,16 @@ fn close_reason(payload: &[u8]) -> String {
 mod tests {
     use tokio::io::DuplexStream;
 
-    use super::*;
-
-    async fn send(discord: &mut DuplexStream, message: Value) -> AppResult<()> {
-        write_frame(discord, Opcode::Frame, &serde_json::to_vec(&message)?).await
-    }
-
-    async fn receive(discord: &mut DuplexStream) -> AppResult<Value> {
-        Ok(serde_json::from_slice(&read_frame(discord).await?.payload)?)
-    }
+    use super::{
+        super::testing::{greet, receive, send},
+        *,
+    };
 
     async fn connected() -> AppResult<(DiscordClient<DuplexStream>, DuplexStream)> {
         let (ours, mut discord) = tokio::io::duplex(4096);
-        let (client, served) = tokio::join!(DiscordClient::handshake(ours, "42"), async {
-            assert_eq!(
-                receive(&mut discord).await?,
-                json!({ "v": 1, "client_id": "42" })
-            );
-            send(
-                &mut discord,
-                json!({ "cmd": "DISPATCH", "evt": "READY", "nonce": null, "data": {} }),
-            )
-            .await
-        });
-        served?;
+        let (client, hello) =
+            tokio::join!(DiscordClient::handshake(ours, "42"), greet(&mut discord));
+        assert_eq!(hello?, json!({ "v": 1, "client_id": "42" }));
         Ok((client?, discord))
     }
 
