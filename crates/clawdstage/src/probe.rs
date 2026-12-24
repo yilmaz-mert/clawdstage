@@ -25,8 +25,8 @@ struct Options {
     tour: bool,
 }
 
-pub async fn run(args: &[String]) -> AppResult<()> {
-    if args.iter().any(|arg| arg == "--help") {
+pub async fn run(args: &[&str]) -> AppResult<()> {
+    if args.contains(&"--help") {
         tracing::info!("{HELP}");
         return Ok(());
     }
@@ -112,7 +112,7 @@ fn card(
     })
 }
 
-fn parse(args: &[String]) -> AppResult<Options> {
+fn parse(args: &[&str]) -> AppResult<Options> {
     let mut options = Options {
         kind: ActivityType::default(),
         display: StatusDisplay::default(),
@@ -120,7 +120,7 @@ fn parse(args: &[String]) -> AppResult<Options> {
         seconds: None,
         tour: false,
     };
-    let mut args = args.iter().map(String::as_str);
+    let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
         match arg {
             "--no-timer" => options.timer = false,
@@ -169,12 +169,7 @@ mod tests {
     use super::*;
 
     fn parsed(line: &str) -> AppResult<Options> {
-        parse(
-            &line
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>(),
-        )
+        parse(&line.split_whitespace().collect::<Vec<_>>())
     }
 
     #[test]

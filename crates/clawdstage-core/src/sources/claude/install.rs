@@ -1,7 +1,7 @@
 //! Our hooks in the user's `~/.claude/settings.json`. That file is theirs: everything else in it keeps
 //! its value, its order and its layout, and a file we cannot read is left alone.
 
-use std::{fs, path::Path};
+use std::{fmt, fs, path::Path};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json, ser::PrettyFormatter};
@@ -42,15 +42,34 @@ pub fn status(file: &Path, port: u16, token: &str) -> AppResult<Hooks> {
     })
 }
 
-/// Settings of the user's own, or of their organisation, that keep our hooks from running.
-pub fn obstacles(file: &Path, port: u16) -> AppResult<Vec<&'static str>> {
+/// What keeps our hooks from running: settings of the user's own, or of their organisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Obstacle {
+    AllHooksOff,
+    AddressNotAllowed,
+    Unreadable,
+}
+
+/// Fits behind "in Claude Code's settings".
+impl fmt::Display for Obstacle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AllHooksOff => "disableAllHooks is on",
+            Self::AddressNotAllowed => "allowedHttpHookUrls does not list our address",
+            Self::Unreadable => "the file cannot be read, perhaps because of a typing mistake",
+        })
+    }
+}
+
+pub fn obstacles(file: &Path, port: u16) -> AppResult<Vec<Obstacle>> {
     let Some(text) = read(file)? else {
         return Ok(Vec::new());
     };
     let settings = parse(file, &text)?;
     let mut found = Vec::new();
     if settings["disableAllHooks"] == json!(true) {
-        found.push("disableAllHooks is on");
+        found.push(Obstacle::AllHooksOff);
     }
     if let Some(allowed) = settings["allowedHttpHookUrls"].as_array()
         && !allowed
@@ -58,7 +77,7 @@ pub fn obstacles(file: &Path, port: u16) -> AppResult<Vec<&'static str>> {
             .filter_map(Value::as_str)
             .any(|pattern| allows(pattern, &url(port)))
     {
-        found.push("allowedHttpHookUrls does not list our address");
+        found.push(Obstacle::AddressNotAllowed);
     }
     Ok(found)
 }
@@ -420,21 +439,24 @@ mod tests {
 
     #[test]
     fn obstacles_are_named() -> AppResult<()> {
-        let found = |text: &str| -> AppResult<usize> {
+        let found = |text: &str| -> AppResult<Vec<Obstacle>> {
             let files = Files::with(text)?;
-            Ok(obstacles(&files.settings(), 47650)?.len())
+            obstacles(&files.settings(), 47650)
         };
-        assert_eq!(found(USERS)?, 0);
+        assert_eq!(found(USERS)?, []);
         assert_eq!(
             found(r#"{"disableAllHooks":true,"allowedHttpHookUrls":[]}"#)?,
-            2
+            [Obstacle::AllHooksOff, Obstacle::AddressNotAllowed]
         );
-        assert_eq!(found(r#"{"allowedHttpHookUrls":["https://x/*"]}"#)?, 1);
+        assert_eq!(
+            found(r#"{"allowedHttpHookUrls":["https://x/*"]}"#)?,
+            [Obstacle::AddressNotAllowed]
+        );
         assert_eq!(
             found(r#"{"allowedHttpHookUrls":["http://127.0.0.1:*"]}"#)?,
-            0
+            []
         );
-        assert_eq!(found(r#"{"allowedHttpHookUrls":["http://*/hook"]}"#)?, 0);
+        assert_eq!(found(r#"{"allowedHttpHookUrls":["http://*/hook"]}"#)?, []);
         Ok(())
     }
 }

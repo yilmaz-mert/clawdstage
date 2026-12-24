@@ -14,7 +14,9 @@ Quote the `'--'`: PowerShell drops a bare one. Plain `cargo` may fail with `LNK1
 
 ## Layout
 - `crates/clawdstage-core`: everything that can be tested without a window. `identity.rs` is the only place for the app name, the Discord application ID and the image address.
-- `crates/clawdstage-core/src/page.rs` and `page/`: the settings page, served on a port and with a key that are new at every start. Plain HTML, CSS and JS, compiled in.
+- `crates/clawdstage-core/src/page.rs` and `page/`: the control API and the settings page on top of it, served on a port and with a key that are new at every start. Plain HTML, CSS and JS, compiled in. All its words are in `texts.json`, in English and Turkish; a test compares the two.
+- `docs/managed-api.md`: the contract with programs that run `clawdstage-cli managed`. A change to the API, the greeting on stdout or the way it ends is a change to this file, and may break them.
+- `.github/workflows/release.yml`: a tag `v<version>` becomes a GitHub Release. The tag has to be the version of `Cargo.toml`.
 - `crates/clawdstage`: two programs around one library. `clawdstage` is the icon by the clock (`tray.rs`, no console, logs to a file); `clawdstage-cli` is the same work in a terminal.
 - `tools/spritegen`: draws the animated GIFs and the icons.
 

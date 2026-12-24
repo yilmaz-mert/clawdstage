@@ -51,7 +51,11 @@ fn start() -> AppResult<()> {
             say(
                 &format!(
                     "Claude Code will not talk to ClawdStage yet. In its settings, {}.",
-                    found.join(" and ")
+                    found
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 ),
                 co::MB::ICONWARNING,
             );

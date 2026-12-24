@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <title>ClawdStage settings</title>
+    <title>ClawdStage</title>
     <link rel="stylesheet" href="/style.css">
     <script src="/app.js" type="module"></script>
   </head>
@@ -17,95 +17,111 @@
         </svg>
         <div class="top">
           <h1>ClawdStage</h1>
-          <button type="button" id="pause">Pause</button>
+          <button type="button" id="pause"></button>
         </div>
-        <section class="card" id="card" aria-label="The card on Discord">
+        <section class="card" id="card" data-label="card">
           <p data-part="kind" id="kind"></p>
           <img id="picture" alt="" width="84" height="84" crossorigin="anonymous">
           <div class="lines">
-            <strong>ClawdStage</strong>
+            <strong id="name" data-part="title"></strong>
             <span data-part="words" id="words"></span>
             <span id="where"></span>
             <span data-part="timer" id="timer"></span>
           </div>
         </section>
-        <p class="card nothing" id="nothing">No card right now</p>
+        <p class="card nothing" id="nothing" data-text="noCard"></p>
         <p class="status" id="status" role="status"></p>
       </header>
 
       <main>
         <fieldset class="scenes">
-          <legend>Preview</legend>
+          <legend data-text="preview"></legend>
           <div class="choices" id="scenes"></div>
-          <button type="button" class="plain" id="another">Another picture</button>
+          <button type="button" class="plain" id="another" data-text="another"></button>
         </fieldset>
 
         <div class="notice" id="problems" role="alert" hidden></div>
 
         <section aria-labelledby="on-card">
-          <h2 id="on-card">On the card</h2>
-          <p class="hint">Everyone who can see your Discord profile can see these. Changes are saved at once.</p>
+          <h2 id="on-card" data-text="onCard"></h2>
+          <p class="hint" data-text="onCardHint"></p>
           <label class="row" data-look="project">
-            <span><b>Project name</b><small>The name of the folder you work in</small></span>
+            <span><b data-text="project"></b><small data-text="projectHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showProject">
           </label>
           <label class="row" data-look="place">
-            <span><b>Subfolder</b><small>Where in the project the file is</small></span>
+            <span><b data-text="folder"></b><small data-text="folderHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showFolder">
           </label>
           <label class="row" data-look="place">
-            <span><b>File name</b><small>The file Claude reads or edits</small></span>
+            <span><b data-text="file"></b><small data-text="fileHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showFile">
           </label>
           <label class="row" data-look="agents">
-            <span><b>Number of agents</b><small>When more than one is at work</small></span>
+            <span><b data-text="agents"></b><small data-text="agentsHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showAgents">
           </label>
           <label class="row" data-look="words">
-            <span><b>Playful words</b><small>Off shows a plain word, such as “Editing code”</small></span>
+            <span><b data-text="words"></b><small data-text="wordsHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showVerb">
           </label>
           <label class="row" data-look="timer">
-            <span><b>Running time</b><small>How long the session has been going</small></span>
+            <span><b data-text="time"></b><small data-text="timeHint"></small></span>
             <input type="checkbox" role="switch" data-setting="showTimer">
           </label>
           <label class="row" data-look="kind">
-            <span><b>First line</b><small>How Discord introduces the card</small></span>
+            <span><b data-text="firstLine"></b><small data-text="firstLineHint"></small></span>
             <select data-setting="activityType">
-              <option value="playing">Playing</option>
-              <option value="watching">Watching</option>
+              <option value="playing" data-text="playing"></option>
+              <option value="watching" data-text="watching"></option>
             </select>
           </label>
           <label class="row" data-look="words">
-            <span><b>Finished work stays for</b><small>Then the card goes back to idle</small></span>
+            <span><b data-text="stays"></b><small data-text="staysHint"></small></span>
             <select data-setting="reportSeconds" data-number></select>
           </label>
         </section>
 
         <section aria-labelledby="hidden">
-          <h2 id="hidden">Hidden projects</h2>
-          <p class="hint">Work in these never reaches Discord.</p>
+          <h2 id="hidden" data-text="hidden"></h2>
+          <p class="hint" data-text="hiddenHint"></p>
           <ul id="entries"></ul>
           <form id="add">
-            <label for="entry">Folder name or full path</label>
+            <label for="entry" data-text="entry"></label>
             <input id="entry" autocomplete="off" spellcheck="false" required>
-            <button type="submit">Hide</button>
+            <button type="submit" data-text="hide"></button>
           </form>
           <div id="seen" hidden>
-            <h3>Seen since ClawdStage started</h3>
+            <h3 data-text="seen"></h3>
             <ul id="projects"></ul>
           </div>
         </section>
 
         <section aria-labelledby="computer">
-          <h2 id="computer">This computer</h2>
-          <label class="row">
-            <span><b>Start with Windows</b><small>The icon appears by the clock after you sign in</small></span>
+          <h2 id="computer" data-text="computer"></h2>
+          <label class="row" id="autostart-row">
+            <span><b data-text="autostart"></b><small data-text="autostartHint"></small></span>
             <input type="checkbox" role="switch" id="autostart">
           </label>
+          <label class="row">
+            <span><b data-text="language"></b><small data-text="languageHint"></small></span>
+            <select id="language">
+              <option value="" data-text="automatic"></option>
+              <option value="en" lang="en">English</option>
+              <option value="tr" lang="tr">Türkçe</option>
+            </select>
+          </label>
         </section>
+
+        <details>
+          <summary><h2 data-text="advanced"></h2></summary>
+          <label class="row" data-look="title">
+            <span><b data-text="app"></b><small data-text="appHint"></small></span>
+            <input id="app" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40">
+          </label>
+        </details>
       </main>
-      <footer>Unofficial fan project, not connected with Anthropic or Discord.</footer>
+      <footer data-text="footer"></footer>
     </div>
     <p class="toast" id="toast" role="alert" hidden></p>
     <noscript><p class="notice">This page needs JavaScript.</p></noscript>

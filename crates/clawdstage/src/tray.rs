@@ -10,8 +10,15 @@ use std::{
     time::Duration,
 };
 
-use clawdstage_app::{autostart, run};
-use clawdstage_core::{AppError, AppResult, identity::APP_NAME, page::Page};
+use clawdstage_app::{
+    autostart,
+    run::{self, Outside},
+};
+use clawdstage_core::{
+    AppError, AppResult,
+    identity::APP_NAME,
+    page::{Autostart, Page},
+};
 use tokio::sync::watch;
 use winsafe::{
     AnyResult, BmpPtrStr, GetCursorPos, GetSystemMetrics, HICON, HINSTANCE, HMENU, IdMenu,
@@ -189,9 +196,21 @@ fn work_until(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run::run(false, paused, Some(page), async move {
+    let outside = Outside {
+        dry_run: false,
+        paused,
+        page: Some(page),
+        autostart: Some(Autostart {
+            is_on: autostart::is_on,
+            set: autostart::set,
+        }),
+    };
+    let result = runtime.block_on(run::run(outside, |_, _| Ok(()), async move {
         let _ = stopped.wait_for(|stop| *stop).await;
-    }))
+    }));
+    // A question to Claude Code that is still open is not waited for.
+    runtime.shutdown_background();
+    result
 }
 
 /// Built anew every time, so its ticks are always right. The choice arrives as a command.

@@ -5,15 +5,25 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use crate::{AppError, AppResult, discord::ActivityType, identity, paths};
 
 /// Below Windows' range for outgoing connections (49152 and up), which could occupy it by chance.
 pub const DEFAULT_PORT: u16 = 47_650;
+
+/// Of the settings page. The card's own words are English.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    En,
+    Tr,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -32,6 +42,28 @@ pub struct Settings {
     pub port: u16,
     /// The user has agreed to hooks in their Claude Code settings while ClawdStage runs.
     pub manage_hooks: bool,
+    /// `None` is the browser's. Left out of the file like the next one, which older versions can then read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<Language>,
+    /// The user's own Discord application, whose name then stands on the card. `None` is ours.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "text_or_none"
+    )]
+    pub discord_client_id: Option<String>,
+}
+
+fn text_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    let text = Option::<String>::deserialize(value)?.unwrap_or_default();
+    let text = text.trim();
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+/// Discord's IDs are 64 bits, written in decimal.
+fn is_snowflake(id: &str) -> bool {
+    (17..=20).contains(&id.len())
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+        && id.parse::<u64>().is_ok()
 }
 
 impl Default for Settings {
@@ -48,6 +80,8 @@ impl Default for Settings {
             stealth: Vec::new(),
             port: DEFAULT_PORT,
             manage_hooks: false,
+            language: None,
+            discord_client_id: None,
         }
     }
 }
@@ -81,12 +115,20 @@ impl Settings {
     }
 
     fn check(&self) -> AppResult<()> {
-        match self.stealth.iter().find(|entry| !can_match(entry)) {
-            Some(entry) => Err(AppError::InvalidInput(format!(
-                "\"{entry}\" would hide nothing; give a full path or a folder name"
-            ))),
-            None => Ok(()),
+        if let Some(entry) = self.stealth.iter().find(|entry| !can_match(entry)) {
+            return Err(AppError::NothingToHide(entry.clone()));
         }
+        match &self.discord_client_id {
+            Some(id) if !is_snowflake(id) => Err(AppError::BadApplicationId(id.clone())),
+            _ => Ok(()),
+        }
+    }
+
+    /// The application whose card is shown.
+    pub fn discord_app(&self) -> &str {
+        self.discord_client_id
+            .as_deref()
+            .unwrap_or(identity::DISCORD_CLIENT_ID)
     }
 
     /// Only the given values change. The ones that take effect at the next start are not for the page, and
@@ -94,17 +136,14 @@ impl Settings {
     pub fn with(&self, changes: Map<String, Value>) -> AppResult<Self> {
         let mut all = serde_json::to_value(self)?;
         for (name, value) in changes {
-            match all.get_mut(&name) {
-                Some(old) if !["port", "manageHooks", "stealth"].contains(&name.as_str()) => {
-                    *old = value
-                }
-                _ => {
-                    return Err(AppError::InvalidInput(format!(
-                        "there is no setting \"{name}\""
-                    )));
-                }
+            if ["port", "manageHooks", "stealth"].contains(&name.as_str()) {
+                return Err(AppError::InvalidInput(format!(
+                    "\"{name}\" is not changed this way"
+                )));
             }
+            all[name] = value;
         }
+        // Names that do not exist are refused here.
         let settings: Self = serde_json::from_value(all)?;
         settings.check()?;
         Ok(settings)
@@ -160,6 +199,47 @@ impl Settings {
                 _ => paths::below(entry, path).is_some(),
             }
         })
+    }
+}
+
+/// The settings of a running program, in memory and in their file. Changes go one after the other.
+pub struct Store {
+    file: PathBuf,
+    now: watch::Sender<Settings>,
+    turn: Mutex<()>,
+}
+
+impl Store {
+    pub fn new(file: PathBuf, settings: Settings) -> Self {
+        Self {
+            file,
+            now: watch::Sender::new(settings),
+            turn: Mutex::new(()),
+        }
+    }
+
+    pub fn now(&self) -> Settings {
+        self.now.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Settings> {
+        self.now.subscribe()
+    }
+
+    /// Saves what `edit` makes of the settings, and makes it known. An error changes nothing.
+    pub fn change(&self, edit: impl FnOnce(&mut Settings) -> AppResult<()>) -> AppResult<()> {
+        // It guards no data that a panic could have left half done.
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        // The file may have been edited by hand since the start. One that cannot be read is not replaced.
+        let mut settings = if self.file.exists() {
+            Settings::load(&self.file)?
+        } else {
+            self.now.borrow().clone()
+        };
+        edit(&mut settings)?;
+        settings.save(&self.file)?;
+        self.now.send_replace(settings);
+        Ok(())
     }
 }
 
@@ -300,6 +380,86 @@ mod tests {
         Ok(())
     }
 
+    /// Written by the version before `language` and `discordClientId`.
+    #[test]
+    fn a_file_from_an_older_version_still_loads_and_an_older_version_can_read_ours() -> AppResult<()>
+    {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        let old = r#"{
+  "showProject": true,
+  "showFolder": false,
+  "showFile": true,
+  "showAgents": true,
+  "showVerb": true,
+  "showTimer": true,
+  "activityType": "watching",
+  "reportSeconds": 60,
+  "stealth": [
+    "secret"
+  ],
+  "port": 47650,
+  "manageHooks": true
+}
+"#;
+        fs::write(&file, old)?;
+        let settings = Settings::load(&file)?;
+        assert!(settings.show_file && settings.manage_hooks && settings.is_stealth(r"E:\secret"));
+        assert_eq!(settings.discord_app(), "1585705796497440780");
+        // It knows no other names, and would refuse them.
+        settings.save(&file)?;
+        assert_eq!(fs::read_to_string(&file)?, old);
+        Ok(())
+    }
+
+    #[test]
+    fn a_discord_app_of_ones_own() -> AppResult<()> {
+        let with = |json: &str| Settings::default().with(serde_json::from_str(json)?);
+        for good in [
+            "12345678901234567",
+            "1585705796497440781",
+            "10000000000000000000",
+        ] {
+            let settings = with(&format!(r#"{{"discordClientId":" {good} "}}"#))?;
+            assert_eq!(settings.discord_app(), good);
+        }
+        for bad in [
+            "1234567890123456",
+            "123456789012345678901",
+            // As long as it may be, but more than Discord's 64 bits hold.
+            "99999999999999999999",
+            "15857057964974407x1",
+            "-1585705796497440781",
+            "１５８５７０５７９６４９７４４０７８",
+        ] {
+            let result = with(&format!(r#"{{"discordClientId":"{bad}"}}"#));
+            assert!(
+                matches!(result, Err(AppError::BadApplicationId(_))),
+                "{bad}"
+            );
+        }
+        assert!(with(r#"{"discordClientId":1585705796497440781}"#).is_err());
+        let own = with(r#"{"discordClientId":"1585705796497440781"}"#)?;
+        for none in ["null", r#""""#, r#""  ""#] {
+            let settings = own.with(serde_json::from_str(&format!(
+                r#"{{"discordClientId":{none}}}"#
+            ))?)?;
+            assert_eq!(settings, Settings::default());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_language_is_open_until_it_is_chosen() -> AppResult<()> {
+        let with = |json: &str| Settings::default().with(serde_json::from_str(json)?);
+        assert_eq!(Settings::default().language, None);
+        assert_eq!(with(r#"{"language":"tr"}"#)?.language, Some(Language::Tr));
+        assert_eq!(with(r#"{"language":"en"}"#)?.language, Some(Language::En));
+        assert_eq!(with(r#"{"language":null}"#)?.language, None);
+        assert!(with(r#"{"language":"de"}"#).is_err());
+        Ok(())
+    }
+
     #[test]
     fn stealth_takes_paths_and_names() {
         let stealth = |entry: &str, path: &str| {
@@ -345,5 +505,32 @@ mod tests {
         ] {
             assert!(!can_match(bad), "{bad}");
         }
+    }
+
+    /// The page and the hooks save from different threads, and people edit the file by hand.
+    #[test]
+    fn nothing_is_lost_between_two_who_save() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        let store = Store::new(file.clone(), Settings::default());
+        let hide = |name: String| store.change(|settings| settings.hide(&name));
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                scope.spawn(move || (0..10).try_for_each(|n| hide(format!("{thread}-{n}"))));
+            }
+        });
+        assert_eq!(Settings::load(&file)?.stealth.len(), 40);
+        assert_eq!(*store.subscribe().borrow(), Settings::load(&file)?);
+
+        fs::write(&file, r#"{"stealth":["by hand"]}"#)?;
+        store.change(|settings| settings.hide("app"))?;
+        assert_eq!(Settings::load(&file)?.stealth, ["by hand", "app"]);
+
+        assert!(store.change(|settings| settings.hide("*")).is_err());
+        fs::write(&file, "{ broken")?;
+        assert!(store.change(|settings| settings.hide("other")).is_err());
+        assert_eq!(fs::read_to_string(&file)?, "{ broken");
+        assert_eq!(store.subscribe().borrow().stealth, ["by hand", "app"]);
+        Ok(())
     }
 }

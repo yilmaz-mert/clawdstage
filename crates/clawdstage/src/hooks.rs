@@ -3,12 +3,22 @@
 //! The hooks themselves come and go with ClawdStage: left behind, every event would show an
 //! error in Claude Code.
 
-use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
+use std::{
+    fs,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use clawdstage_core::{
     AppError, AppResult, server,
-    settings::{Settings, config_dir, write_atomic},
-    sources::claude::{self, MIN_VERSION, install},
+    settings::{Settings, Store, config_dir, write_atomic},
+    sources::claude::{
+        self, MIN_VERSION,
+        install::{self, Obstacle},
+    },
 };
 
 use crate::autostart;
@@ -56,14 +66,132 @@ impl Places {
     }
 }
 
-pub fn run(args: &[String]) -> AppResult<()> {
+/// The hooks of a running ClawdStage. Whatever happens, they do not outlast it.
+pub struct Keeper {
+    places: Places,
+    port: u16,
+    token: String,
+    store: Arc<Store>,
+    inside: Mutex<Inside>,
+}
+
+#[derive(Default)]
+struct Inside {
+    in_place: bool,
+    /// ClawdStage is on its way out: who comes with hooks now is too late.
+    closed: bool,
+}
+
+impl Keeper {
+    pub fn new(places: Places, port: u16, token: String, store: Arc<Store>) -> Self {
+        Self {
+            places,
+            port,
+            token,
+            store,
+            inside: Mutex::default(),
+        }
+    }
+
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.inside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn in_place(&self) -> bool {
+        self.inside().in_place
+    }
+
+    /// The user has agreed before.
+    pub fn put_in(&self) -> AppResult<()> {
+        self.add(&mut self.inside())
+    }
+
+    /// The user agrees, or takes it back.
+    pub fn set(&self, on: bool) -> AppResult<()> {
+        if on {
+            check_version()?;
+        }
+        let mut inside = self.inside();
+        let before = inside.in_place;
+        if on {
+            self.add(&mut inside)?;
+        } else {
+            self.remove(&mut inside)?;
+        }
+        let noted = self.store.change(|settings| {
+            settings.manage_hooks = on;
+            Ok(())
+        });
+        if noted.is_err() && on && !before {
+            // Without a note of the consent there is none.
+            self.remove(&mut inside)?;
+        }
+        noted
+    }
+
+    fn add(&self, inside: &mut Inside) -> AppResult<()> {
+        if inside.closed {
+            return Err(AppError::InvalidInput("ClawdStage is ending".to_owned()));
+        }
+        let Places {
+            claude_settings,
+            backup,
+            ..
+        } = &self.places;
+        install::add(claude_settings, backup, self.port, &self.token)?;
+        inside.in_place = true;
+        tracing::info!("hooks are in place");
+        Ok(())
+    }
+
+    fn remove(&self, inside: &mut Inside) -> AppResult<()> {
+        install::remove(&self.places.claude_settings, &self.places.backup)?;
+        inside.in_place = false;
+        tracing::info!("hooks are taken out");
+        Ok(())
+    }
+
+    /// For good. Windows leaves a closed console about five seconds, and the file may be busy for a
+    /// moment. Returns whether there were any.
+    pub async fn take_out(&self) -> AppResult<bool> {
+        const TRIES: u32 = 10;
+        for n in 1..=TRIES {
+            let removed = {
+                let mut inside = self.inside();
+                inside.closed = true;
+                if !inside.in_place {
+                    return Ok(false);
+                }
+                self.remove(&mut inside)
+            };
+            match removed {
+                Ok(()) => break,
+                Err(error) if n == TRIES => {
+                    return Err(AppError::InvalidInput(format!(
+                        "ClawdStage's hooks are still in {}: {error}. Start ClawdStage and quit it again, or run `clawdstage-cli hooks uninstall`",
+                        self.places.claude_settings.display()
+                    )));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+        Ok(true)
+    }
+
+    /// What in Claude Code's own settings keeps it from calling us now.
+    pub fn obstacles(&self) -> Vec<Obstacle> {
+        if self.in_place() {
+            install::obstacles(&self.places.claude_settings, self.port)
+                .unwrap_or_else(|_| vec![Obstacle::Unreadable])
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub fn run(args: &[&str]) -> AppResult<()> {
     let places = Places::find()?;
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    match args {
         ["install"] => {
             install(&places)?;
             obstacles(&places, Settings::load(&places.settings)?.port)?;
@@ -101,10 +229,15 @@ pub fn run(args: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-/// Notes the user's consent.
+/// Notes the user's consent, if Claude Code is new enough.
 pub fn install(places: &Places) -> AppResult<()> {
     // First, for it takes a while: the page may save something in the meantime.
     check_version()?;
+    agree(places)
+}
+
+/// Notes the user's consent.
+pub fn agree(places: &Places) -> AppResult<()> {
     let mut settings = Settings::load(&places.settings)?;
     settings.manage_hooks = true;
     settings.save(&places.settings)?;
@@ -116,7 +249,7 @@ pub fn install(places: &Places) -> AppResult<()> {
 }
 
 /// What in Claude Code's own settings keeps it from calling us.
-pub fn obstacles(places: &Places, port: u16) -> AppResult<Vec<&'static str>> {
+pub fn obstacles(places: &Places, port: u16) -> AppResult<Vec<Obstacle>> {
     let found = install::obstacles(&places.claude_settings, port)?;
     for obstacle in &found {
         tracing::warn!("Claude Code will not call us: {obstacle}");
@@ -124,8 +257,9 @@ pub fn obstacles(places: &Places, port: u16) -> AppResult<Vec<&'static str>> {
     Ok(found)
 }
 
-/// Only the terminal's Claude Code can be asked; VS Code brings its own, which updates itself.
-fn check_version() -> AppResult<()> {
+/// Only the terminal's Claude Code can be asked; VS Code brings its own, which updates itself. Takes as
+/// long as Claude Code takes to answer.
+pub fn check_version() -> AppResult<()> {
     let answer = Command::new("cmd")
         .args(["/d", "/c", "claude --version"])
         .creation_flags(NO_WINDOW)

@@ -1,0 +1,88 @@
+# A tag `v<version of Cargo.toml>` becomes a GitHub Release: the program for people, the one for Vanta
+# Deck (docs/managed-api.md) and their checksums. No cache, so nothing older can end up in a release.
+# Only the release job may write, and only its last step gets the token. Actions are pinned to commit SHAs.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --component clippy --component rustfmt
+          rustup default 1.96.1
+      # The programs name their version, and Vanta Deck reads it.
+      - name: The tag is the version of Cargo.toml
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq 'clawdstage' | ForEach-Object version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version"
+          }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  release:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.96.1
+      - run: cargo build --release --locked -p clawdstage
+      - name: Files and checksums
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          foreach ($name in 'clawdstage', 'clawdstage-cli') {
+            Copy-Item "target/release/$name.exe" "dist/$name-x86_64-pc-windows-msvc.exe"
+            # Windows does not bring that DLL, but this runner has it (see .cargo/config.toml).
+            if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD/target/release/$name.exe")) -match 'VCRUNTIME140') {
+              throw "$name.exe needs the Visual C++ Redistributable"
+            }
+          }
+          # As sha256sum writes it: lower case, two spaces, line feeds.
+          $lines = Get-ChildItem dist -Filter *.exe | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)`n"
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", -join $lines)
+          Get-Content dist/SHA256SUMS.txt
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "ClawdStage $env:GITHUB_REF_NAME" --generate-notes `
+            dist/clawdstage-x86_64-pc-windows-msvc.exe `
+            dist/clawdstage-cli-x86_64-pc-windows-msvc.exe `
+            dist/SHA256SUMS.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

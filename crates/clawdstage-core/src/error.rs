@@ -26,6 +26,12 @@ pub enum AppError {
     #[error("unexpected data from Discord: {0}")]
     DiscordProtocol(&'static str),
 
+    #[error("\"{0}\" would hide nothing; give a full path or a folder name")]
+    NothingToHide(String),
+
+    #[error("\"{0}\" is not a Discord application ID; it has 17 to 20 digits")]
+    BadApplicationId(String),
+
     #[error("{0}")]
     InvalidInput(String),
 }

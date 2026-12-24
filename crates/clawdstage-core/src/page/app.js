@@ -1,17 +1,11 @@
 const $ = (id) => document.getElementById(id);
 
-const SCENES = {
-  live: "Right now",
-  thinking: "Thinking",
-  coding: "Coding",
-  exploring: "Exploring",
-  terminal: "Terminal",
-  swarm: "Agents",
-  waiting: "Waiting",
-  reporting: "Finished",
-  idle: "Idle",
-};
-const STAYS = { 10: "10 seconds", 20: "20 seconds", 60: "1 minute", 120: "2 minutes" };
+const SCENES = ["live", "thinking", "coding", "exploring", "terminal", "swarm", "waiting", "reporting", "idle"];
+const STAYS = [10, 20, 60, 120];
+
+const TEXTS = await (await fetch("/texts.json")).json();
+// The first of the browser's languages that we speak.
+const BROWSER = navigator.languages.map((name) => name.slice(0, 2).toLowerCase()).find((name) => name in TEXTS) ?? "en";
 
 // The key comes behind the # and does not stay in the address bar or the history.
 if (location.hash.length > 1) {
@@ -28,13 +22,14 @@ let asked = 0;
 let waiting = 0;
 let saving = 0;
 let drawn = {};
+let language = BROWSER;
 
 async function call(path, options = {}) {
   const headers = { Authorization: `Bearer ${sessionStorage.getItem("key") ?? ""}` };
   const response = await fetch(path, { ...options, headers, signal: AbortSignal.timeout(5000) });
   if (response.status === 401 || response.status === 403) throw new Error("locked");
   const answer = await response.json();
-  if (!response.ok) throw new TypeError(answer?.error ?? "That did not work.");
+  if (!response.ok) throw new TypeError(answer?.code ? t(`error.${answer.code}`) : answer?.error);
   return answer;
 }
 
@@ -49,7 +44,7 @@ async function refresh() {
   waiting += 1;
   const skin = scene && scene !== "live" ? scene : "coding";
   try {
-    const answer = await call(`/state/${skin}/${turn}`);
+    const answer = await call(`/api/state/${skin}/${turn}`);
     // Something newer is on its way, or a change that this answer does not know of.
     if (mine !== asked || saving) return;
     state = answer;
@@ -60,11 +55,11 @@ async function refresh() {
   } catch (error) {
     if (mine !== asked) return;
     if (error.message === "locked") {
-      stopped("This page has expired. Click the ClawdStage icon by the clock and choose Settings.");
+      stopped(t("expired"));
     } else if (error instanceof TypeError && !state) {
-      stopped(`ClawdStage does not answer. Start it, then choose Settings from its icon by the clock.`);
+      stopped(t("silent"));
     } else {
-      stopped("ClawdStage has stopped. Start it, then choose Settings from its icon by the clock.");
+      stopped(t("stopped"));
     }
   } finally {
     waiting -= 1;
@@ -75,11 +70,11 @@ async function change(what) {
   saving += 1;
   let done = false;
   try {
-    await call("/change", { method: "POST", body: JSON.stringify(what) });
+    await call("/api/change", { method: "POST", body: JSON.stringify(what) });
     $("toast").hidden = true;
     done = true;
   } catch (error) {
-    text($("toast"), error.message === "locked" ? "This page has expired." : `Not saved: ${error.message}`);
+    text($("toast"), error.message === "locked" ? t("expired") : t("notSaved", { why: error.message }));
     $("toast").hidden = false;
   }
   saving -= 1;
@@ -88,6 +83,27 @@ async function change(what) {
 }
 
 /* Drawing. Texts only ever go in as text. */
+
+function t(key, values = {}) {
+  return TEXTS[language][key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
+}
+
+function duration(seconds) {
+  if (seconds < 60 || seconds % 60) return t("seconds", { n: seconds });
+  return seconds === 60 ? t("minute") : t("minutes", { n: seconds / 60 });
+}
+
+function speak(name) {
+  language = name;
+  document.documentElement.lang = name;
+  document.title = t("title");
+  for (const element of document.querySelectorAll("[data-text]")) text(element, t(element.dataset.text));
+  for (const element of document.querySelectorAll("[data-label]")) element.ariaLabel = t(element.dataset.label);
+  for (const option of document.querySelectorAll("[data-number] option")) text(option, duration(Number(option.value)));
+  $("app").placeholder = t("appPlaceholder");
+  // The lists have texts of their own.
+  drawn = {};
+}
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
@@ -113,18 +129,20 @@ function list(id, items, build) {
 
 function draw() {
   const { settings } = state;
+  const spoken = settings.language ?? BROWSER;
+  if (spoken !== language) speak(spoken);
   const card = scene === "live" ? state.live : state.example;
   $("stage").classList.toggle("empty", !card);
   if (card) drawCard(card);
   text($("status"), status());
-  text($("pause"), state.paused ? "Resume" : "Pause");
+  text($("pause"), state.paused ? t("resume") : t("pause"));
   $("another").hidden = scene === "live";
   document.querySelector(`[name="scene"][value="${scene}"]`).checked = true;
 
   $("problems").hidden = state.problems.length === 0;
   text(
     $("problems"),
-    `Claude Code will not talk to ClawdStage yet. In its settings, ${state.problems.join(" and ")}.`,
+    t("problems", { list: state.problems.map((name) => t(`problem.${name}`)).join(", ") }),
   );
 
   for (const input of document.querySelectorAll("[data-setting]")) {
@@ -133,18 +151,22 @@ function draw() {
       input.checked = value;
     } else {
       if (![...input.options].some((option) => option.value === String(value))) {
-        input.add(new Option(`${value} seconds`, value));
+        input.add(new Option(duration(value), value));
       }
       input.value = value;
     }
   }
+  $("autostart-row").hidden = state.autostart === null;
   $("autostart").checked = state.autostart;
+  $("language").value = settings.language ?? "";
+  // Not while it is being typed.
+  if (document.activeElement !== $("app")) $("app").value = settings.discordClientId ?? "";
 
   list("entries", settings.stealth, (entry) =>
-    item(entry, "", "Show again", { unhide: entry }));
+    item(entry, "", t("unhide"), { unhide: entry }));
   const open = state.projects.filter((project) => !project.hidden);
   $("seen").hidden = open.length === 0;
-  list("projects", open, ({ name, path }) => item(name, path, "Hide", { hide: path }));
+  list("projects", open, ({ name, path }) => item(name, path, t("hide"), { hide: path }));
 }
 
 function item(name, path, action, what) {
@@ -156,20 +178,16 @@ function item(name, path, action, what) {
 }
 
 function status() {
-  if (scene !== "live") return "An example with a made-up project";
-  if (!state.live && state.delivery === "onItsWay") return "The card is being taken down.";
-  if (state.paused) return "Paused. Discord shows nothing.";
-  if (!state.live) return "Claude Code is not at work, or only in hidden projects.";
-  return {
-    offline: "Discord does not answer. The card appears once Discord is open.",
-    onItsWay: "On its way to Discord. This can take up to 20 seconds.",
-    done: "This is on your Discord profile now.",
-    refused: "Discord did not accept this card. The next one will be tried.",
-  }[state.delivery];
+  if (scene !== "live") return t("status.example");
+  if (!state.live && state.delivery === "onItsWay") return t("status.leaving");
+  if (state.paused) return t("status.paused");
+  if (!state.live) return t("status.nothing");
+  return t(`status.${state.delivery}`);
 }
 
 function drawCard(card) {
-  text($("kind"), card.type === 3 ? "Watching" : "Playing");
+  text($("kind"), card.type === 3 ? t("watching") : t("playing"));
+  text($("name"), state.settings.discordClientId ? t("yourApp") : "ClawdStage");
   text($("words"), card.details ?? "");
   const picture = card.assets?.large_image ?? "";
   if ($("picture").getAttribute("src") !== picture) $("picture").src = picture;
@@ -204,17 +222,18 @@ function tick() {
 
 /* Controls */
 
-for (const [value, name] of Object.entries(SCENES)) {
+for (const value of SCENES) {
   const input = make("input", { type: "radio", name: "scene", value });
   input.addEventListener("change", () => {
     scene = value;
     refresh();
   });
-  $("scenes").append(make("label", {}, input, make("span", { textContent: name })));
+  const name = make("span", {});
+  name.dataset.text = `scene.${value}`;
+  $("scenes").append(make("label", {}, input, name));
 }
-for (const [value, name] of Object.entries(STAYS)) {
-  document.querySelector("[data-number]").add(new Option(name, value));
-}
+for (const value of STAYS) document.querySelector("[data-number]").add(new Option("", value));
+speak(BROWSER);
 
 for (const input of document.querySelectorAll("[data-setting]")) {
   input.addEventListener("change", () => {
@@ -242,6 +261,8 @@ $("another").addEventListener("click", () => {
 });
 $("pause").addEventListener("click", () => change({ paused: !state.paused }));
 $("autostart").addEventListener("change", (event) => change({ autostart: event.target.checked }));
+$("language").addEventListener("change", (event) => change({ settings: { language: event.target.value || null } }));
+$("app").addEventListener("change", (event) => change({ settings: { discordClientId: event.target.value.trim() || null } }));
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (await change({ hide: $("entry").value })) $("entry").value = "";

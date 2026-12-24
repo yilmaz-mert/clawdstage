@@ -1,10 +1,13 @@
-//! The settings page: a small web page for the user's own browser.
+//! The control API, and on top of it the settings page: a small web page for the user's own browser.
 //!
 //! It has an address of its own, apart from the one agents report to, on a port that changes every time.
 //! The key to it stands behind the `#` of the address, which browsers keep to themselves; without it
-//! nothing can be read or changed.
+//! nothing can be read or changed. Vanta Deck uses the same API; docs/managed-api.md is the contract.
 
-use std::{net::TcpListener, path::PathBuf, sync::Mutex};
+use std::{
+    net::TcpListener,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Router,
@@ -19,20 +22,26 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::{
-    AppResult, engine,
+    AppError, AppResult, engine,
     event::Millis,
     paths,
     presence::{Card, Delivery, Show, compose, filter},
     server::{new_token, same_secret},
-    settings::Settings,
+    settings::{Settings, Store},
+    sources::claude::install::Obstacle,
     state::{Scene, Skin},
 };
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MAX_BODY: usize = 64 * 1024;
 
 /// Only our own files, and the pictures from where Discord gets them too.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
     img-src https://cdn.jsdelivr.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Everything the page says, in every language it speaks.
+const TEXTS: &str = include_str!("page/texts.json");
 
 /// A made-up project for the example.
 const EXAMPLE: &str = r"C:\Projects\my-project";
@@ -51,17 +60,27 @@ pub struct Autostart {
     pub set: fn(bool) -> AppResult<()>,
 }
 
+/// Our hooks in Claude Code's settings.
+pub struct Hooks {
+    pub in_place: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Puts them in and notes the user's consent, or takes both back. May take a while.
+    pub set: Box<dyn Fn(bool) -> AppResult<()> + Send + Sync>,
+}
+
 /// What the page shows and changes.
 pub struct Wires {
-    pub settings_file: PathBuf,
-    pub settings: watch::Sender<Settings>,
+    pub store: Arc<Store>,
     pub paused: watch::Sender<bool>,
-    pub autostart: Autostart,
+    /// `None` if another program decides when this one starts.
+    pub autostart: Option<Autostart>,
+    pub hooks: Hooks,
+    /// Set to end the program.
+    pub stop: watch::Sender<bool>,
     pub live: watch::Receiver<Option<Card>>,
     pub delivery: watch::Receiver<Delivery>,
     pub projects: watch::Receiver<Vec<String>>,
     /// Why Claude Code will not call us.
-    pub problems: Box<dyn Fn() -> Vec<&'static str> + Send + Sync>,
+    pub problems: Box<dyn Fn() -> Vec<Obstacle> + Send + Sync>,
 }
 
 struct Desk {
@@ -85,6 +104,12 @@ struct Change {
     autostart: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HookChange {
+    installed: bool,
+}
+
 impl Page {
     pub fn open() -> AppResult<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -101,6 +126,17 @@ impl Page {
         format!("http://127.0.0.1:{}/#{}", self.port, self.key)
     }
 
+    /// The line a program that started us reads to find its way here.
+    pub fn greeting(&self, hook_port: u16) -> String {
+        json!({
+            "apiPort": self.port,
+            "apiToken": self.key,
+            "hookPort": hook_port,
+            "version": VERSION,
+        })
+        .to_string()
+    }
+
     /// Runs until the task is dropped.
     pub async fn serve(self, wires: Wires, example: Show) -> AppResult<()> {
         let desk: &'static Desk = Box::leak(Box::new(Desk {
@@ -111,6 +147,13 @@ impl Page {
             wires,
         }));
         let router = Router::new()
+            .route("/api/state", get(state))
+            .route("/api/state/{skin}/{turn}", get(state_with_example))
+            .route("/api/change", post(change))
+            .route("/api/hooks", post(hooks))
+            .route("/api/shutdown", post(shutdown))
+            // Inside the guard, which also seals this answer.
+            .route_layer(middleware::from_fn_with_state(desk, lock))
             .route(
                 "/",
                 get(|| file("text/html; charset=utf-8", include_str!("page/index.html"))),
@@ -119,6 +162,7 @@ impl Page {
                 "/style.css",
                 get(|| file("text/css; charset=utf-8", include_str!("page/style.css"))),
             )
+            .route("/texts.json", get(|| file("application/json", TEXTS)))
             .route(
                 "/app.js",
                 get(|| {
@@ -128,8 +172,6 @@ impl Page {
                     )
                 }),
             )
-            .route("/state/{skin}/{turn}", get(state))
-            .route("/change", post(change))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .layer(middleware::from_fn_with_state(desk, guard))
             .with_state(desk);
@@ -190,37 +232,46 @@ fn answer(status: StatusCode, body: &Value) -> Response<Body> {
     response
 }
 
-fn may(desk: &Desk, headers: &HeaderMap) -> bool {
-    headers
+/// Everything but the page's own files needs the key.
+async fn lock(State(desk): State<&'static Desk>, request: Request, next: Next) -> Response<Body> {
+    let has_key = request
+        .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
-        .is_some_and(|key| same_secret(key, desk.key.as_bytes()))
+        .is_some_and(|key| same_secret(key, desk.key.as_bytes()));
+    if has_key {
+        next.run(request).await
+    } else {
+        answer(StatusCode::UNAUTHORIZED, &Value::Null)
+    }
+}
+
+async fn state(State(desk): State<&'static Desk>) -> Response<Body> {
+    answer(StatusCode::OK, &Value::Object(describe(desk)))
 }
 
 /// `skin` and `turn` choose the example: a new turn is a new picture.
-async fn state(
+async fn state_with_example(
     State(desk): State<&'static Desk>,
     Path((skin, turn)): Path<(String, u32)>,
-    headers: HeaderMap,
 ) -> Response<Body> {
-    if !may(desk, &headers) {
-        return answer(StatusCode::UNAUTHORIZED, &Value::Null);
-    }
     let Some(skin) = Skin::ALL.into_iter().find(|known| known.key() == skin) else {
         return answer(StatusCode::NOT_FOUND, &Value::Null);
     };
-    match describe(desk, skin, turn) {
-        Ok(state) => answer(StatusCode::OK, &state),
-        Err(error) => answer(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({ "error": error.to_string() }),
-        ),
+    let settings = desk.wires.store.now();
+    match example(desk, &settings, skin, turn) {
+        Ok(card) => {
+            let mut state = describe(desk);
+            state.insert("example".to_owned(), json!(card.map(|card| card.activity)));
+            answer(StatusCode::OK, &Value::Object(state))
+        }
+        Err(error) => answer(StatusCode::INTERNAL_SERVER_ERROR, &complaint(&error)),
     }
 }
 
-fn describe(desk: &Desk, skin: Skin, turn: u32) -> AppResult<Value> {
+fn describe(desk: &Desk) -> Map<String, Value> {
     let wires = &desk.wires;
-    let settings = wires.settings.borrow().clone();
+    let settings = wires.store.now();
     let live = wires
         .live
         .borrow()
@@ -239,16 +290,23 @@ fn describe(desk: &Desk, skin: Skin, turn: u32) -> AppResult<Value> {
             json!({ "path": path, "name": name, "hidden": settings.is_stealth(path) })
         })
         .collect();
-    Ok(json!({
-        "settings": settings,
-        "paused": *wires.paused.borrow(),
-        "autostart": (wires.autostart.is_on)(),
-        "delivery": *wires.delivery.borrow(),
-        "live": live,
-        "example": example(desk, &settings, skin, turn)?.map(|card| card.activity),
-        "projects": projects,
-        "problems": (wires.problems)(),
-    }))
+    [
+        ("version", json!(VERSION)),
+        ("settings", json!(settings)),
+        ("paused", json!(*wires.paused.borrow())),
+        (
+            "autostart",
+            json!(wires.autostart.as_ref().map(|start| (start.is_on)())),
+        ),
+        ("hooksInstalled", json!((wires.hooks.in_place)())),
+        ("delivery", json!(*wires.delivery.borrow())),
+        ("live", json!(live)),
+        ("projects", json!(projects)),
+        ("problems", json!((wires.problems)())),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
 }
 
 /// Goes the same way as a real card, so it shows what Discord would get. The Stealth list is left out:
@@ -281,51 +339,76 @@ fn example(desk: &Desk, settings: &Settings, skin: Skin, turn: u32) -> AppResult
     compose(view, &settings, show, engine::now()).map(Some)
 }
 
-async fn change(
-    State(desk): State<&'static Desk>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response<Body> {
-    if !may(desk, &headers) {
-        return answer(StatusCode::UNAUTHORIZED, &Value::Null);
-    }
-    match apply(&desk.wires, &body) {
+async fn change(State(desk): State<&'static Desk>, body: Bytes) -> Response<Body> {
+    done(apply(&desk.wires, &body), "a change of the settings")
+}
+
+/// Asks Claude Code for its version first, which can take seconds: not on the thread that answers hooks.
+async fn hooks(State(desk): State<&'static Desk>, body: Bytes) -> Response<Body> {
+    let result = tokio::task::spawn_blocking(move || {
+        let change: HookChange = serde_json::from_slice(&body)?;
+        (desk.wires.hooks.set)(change.installed)
+    })
+    .await
+    .unwrap_or_else(|error| Err(std::io::Error::other(error).into()));
+    done(result, "a change of the hooks")
+}
+
+async fn shutdown(State(desk): State<&'static Desk>) -> Response<Body> {
+    tracing::info!("asked to end");
+    desk.wires.stop.send_replace(true);
+    answer(StatusCode::OK, &json!({}))
+}
+
+fn done(result: AppResult<()>, what: &str) -> Response<Body> {
+    match result {
         Ok(()) => answer(StatusCode::OK, &json!({})),
         Err(error) => {
             // Not why: the reason can quote the project the user wants to hide.
-            tracing::warn!("a change on the settings page was not made");
-            answer(
-                StatusCode::BAD_REQUEST,
-                &json!({ "error": error.to_string() }),
-            )
+            tracing::warn!("{what} was not made");
+            answer(StatusCode::BAD_REQUEST, &complaint(&error))
         }
     }
 }
 
+/// The code is for whoever speaks another language.
+fn complaint(error: &AppError) -> Value {
+    let code = match error {
+        AppError::NothingToHide(_) => Some("nothingToHide"),
+        AppError::BadApplicationId(_) => Some("badApplicationId"),
+        _ => None,
+    };
+    json!({ "error": error.to_string(), "code": code })
+}
+
 fn apply(wires: &Wires, body: &[u8]) -> AppResult<()> {
     let change: Change = serde_json::from_slice(body)?;
+    let autostart = match (change.autostart, &wires.autostart) {
+        (Some(_), None) => {
+            return Err(AppError::InvalidInput(
+                "another program decides when this one starts".to_owned(),
+            ));
+        }
+        (Some(on), Some(autostart)) => Some((autostart, on)),
+        (None, _) => None,
+    };
     if !change.settings.is_empty() || change.hide.is_some() || change.unhide.is_some() {
-        // The file may have been edited by hand since the start. One that cannot be read is not replaced.
-        let old = if wires.settings_file.exists() {
-            Settings::load(&wires.settings_file)?
-        } else {
-            wires.settings.borrow().clone()
-        };
-        let mut new = old.with(change.settings)?;
-        if let Some(entry) = change.unhide {
-            new.unhide(&entry);
-        }
-        if let Some(entry) = change.hide {
-            new.hide(&entry)?;
-        }
-        new.save(&wires.settings_file)?;
-        wires.settings.send_replace(new);
+        wires.store.change(|settings| {
+            *settings = settings.with(change.settings)?;
+            if let Some(entry) = change.unhide {
+                settings.unhide(&entry);
+            }
+            if let Some(entry) = change.hide {
+                settings.hide(&entry)?;
+            }
+            Ok(())
+        })?;
     }
     if let Some(paused) = change.paused {
         wires.paused.send_replace(paused);
     }
-    if let Some(on) = change.autostart {
-        (wires.autostart.set)(on)?;
+    if let Some((autostart, on)) = autostart {
+        (autostart.set)(on)?;
     }
     Ok(())
 }
@@ -338,44 +421,67 @@ mod tests {
     };
 
     use super::*;
-    use crate::{AppError, verbs::CustomVerbs};
+    use crate::verbs::CustomVerbs;
 
     struct Visitor {
         host: String,
         key: String,
         settings: watch::Receiver<Settings>,
         paused: watch::Receiver<bool>,
+        hooks: watch::Receiver<bool>,
+        stopped: watch::Receiver<bool>,
         folder: tempfile::TempDir,
     }
 
     impl Visitor {
         fn start() -> AppResult<Self> {
+            Self::start_with(Some(Autostart {
+                is_on: || true,
+                set: |_| Err(AppError::DiscordTimeout),
+            }))
+        }
+
+        fn start_with(autostart: Option<Autostart>) -> AppResult<Self> {
             let folder = tempfile::tempdir()?;
             let page = Page::open()?;
-            let settings = watch::Sender::new(Settings {
-                manage_hooks: true,
-                ..Settings::default()
-            });
+            let store = Store::new(
+                folder.path().join("settings.json"),
+                Settings {
+                    manage_hooks: true,
+                    ..Settings::default()
+                },
+            );
+            let hooks = watch::Sender::new(false);
+            let stop = watch::Sender::new(false);
             let paused = watch::Sender::new(false);
             let visitor = Self {
                 host: format!("127.0.0.1:{}", page.port),
                 key: page.key.clone(),
-                settings: settings.subscribe(),
+                settings: store.subscribe(),
+                hooks: hooks.subscribe(),
+                stopped: stop.subscribe(),
                 paused: paused.subscribe(),
                 folder,
             };
             let wires = Wires {
-                settings_file: visitor.folder.path().join("settings.json"),
-                settings,
+                store: Arc::new(store),
                 paused,
-                autostart: Autostart {
-                    is_on: || true,
-                    set: |_| Err(AppError::DiscordTimeout),
+                autostart,
+                hooks: Hooks {
+                    in_place: Box::new({
+                        let hooks = hooks.subscribe();
+                        move || *hooks.borrow()
+                    }),
+                    set: Box::new(move |on| {
+                        hooks.send_replace(on);
+                        Ok(())
+                    }),
                 },
+                stop,
                 live: watch::channel(None).1,
                 delivery: watch::channel(Delivery::Offline).1,
                 projects: watch::channel(vec![r"E:\Work\App".to_owned()]).1,
-                problems: Box::new(Vec::new),
+                problems: Box::new(|| vec![Obstacle::AllHooksOff]),
             };
             tokio::spawn(page.serve(wires, Show::new(CustomVerbs::None, 1)));
             Ok(visitor)
@@ -431,7 +537,13 @@ mod tests {
                 "403",
             ),
         ] {
-            for line in ["GET /state/coding/0", "POST /change"] {
+            for line in [
+                "GET /api/state",
+                "GET /api/state/coding/0",
+                "POST /api/change",
+                "POST /api/hooks",
+                "POST /api/shutdown",
+            ] {
                 let (head, _) = visitor.send(line, &headers, change).await?;
                 assert!(
                     head.starts_with(&format!("HTTP/1.1 {status} ")),
@@ -440,6 +552,8 @@ mod tests {
             }
         }
         assert!(!*visitor.paused.borrow());
+        assert!(!*visitor.hooks.borrow());
+        assert!(!*visitor.stopped.borrow());
         // The page itself holds no secret, and says so little about itself that it needs none.
         let (head, body) = visitor.send("GET /", &format!("Host: {host}"), "").await?;
         assert!(
@@ -455,7 +569,7 @@ mod tests {
         let visitor = Visitor::start()?;
         let example = async |turn: u32| -> AppResult<Value> {
             let (_, state) = visitor
-                .good(&format!("GET /state/swarm/{turn}"), "")
+                .good(&format!("GET /api/state/swarm/{turn}"), "")
                 .await?;
             Ok(state["example"].clone())
         };
@@ -465,7 +579,7 @@ mod tests {
         assert_ne!(example(1).await?["assets"], first["assets"]);
 
         let change = r#"{"settings":{"showFile":true},"hide":" app ","paused":true}"#;
-        assert_eq!(visitor.good("POST /change", change).await?.0, "200");
+        assert_eq!(visitor.good("POST /api/change", change).await?.0, "200");
         assert_eq!(
             example(1).await?["state"],
             json!("my-project · deck.rs · 3 agents")
@@ -474,7 +588,7 @@ mod tests {
         assert!(saved.show_file && saved.manage_hooks);
         assert_eq!(*visitor.settings.borrow(), saved);
         assert!(*visitor.paused.borrow());
-        let (_, state) = visitor.good("GET /state/coding/0", "").await?;
+        let (_, state) = visitor.good("GET /api/state/coding/0", "").await?;
         assert_eq!(
             state["projects"],
             json!([{ "path": r"E:\Work\App", "name": "App", "hidden": true }])
@@ -494,7 +608,7 @@ mod tests {
             r#"{"other":1}"#,
             r#"{"autostart":true}"#,
         ] {
-            let (status, answer) = visitor.good("POST /change", bad).await?;
+            let (status, answer) = visitor.good("POST /api/change", bad).await?;
             assert_eq!(status, "400", "{bad}");
             assert!(
                 answer["error"]
@@ -508,13 +622,185 @@ mod tests {
         std::fs::write(&file, "{ broken")?;
         assert_eq!(
             visitor
-                .good("POST /change", r#"{"settings":{"showFile":true}}"#)
+                .good("POST /api/change", r#"{"settings":{"showFile":true}}"#)
                 .await?
                 .0,
             "400"
         );
         assert_eq!(std::fs::read_to_string(&file)?, "{ broken");
         assert!(!visitor.settings.borrow().show_file);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn another_program_gets_the_state_without_the_example() -> AppResult<()> {
+        let visitor = Visitor::start_with(None)?;
+        let (status, state) = visitor.good("GET /api/state", "").await?;
+        assert_eq!(status, "200");
+        let expected = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "settings": {
+                "showProject": true, "showFolder": false, "showFile": false, "showAgents": true,
+                "showVerb": true, "showTimer": true, "activityType": "playing", "reportSeconds": 20,
+                "stealth": [], "port": 47650, "manageHooks": true
+            },
+            "paused": false,
+            "autostart": null,
+            "hooksInstalled": false,
+            "delivery": "offline",
+            "live": null,
+            "projects": [{ "path": r"E:\Work\App", "name": "App", "hidden": false }],
+            "problems": ["allHooksOff"],
+        });
+        assert_eq!(state, expected);
+        // What this one has no say in is refused before anything else in the same request is done.
+        let (status, _) = visitor
+            .good("POST /api/change", r#"{"autostart":false,"paused":true}"#)
+            .await?;
+        assert_eq!(status, "400");
+        assert!(!*visitor.paused.borrow());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hooks_come_and_go_and_the_program_ends_on_request() -> AppResult<()> {
+        let mut visitor = Visitor::start()?;
+        for on in [true, false] {
+            let body = json!({ "installed": on }).to_string();
+            assert_eq!(visitor.good("POST /api/hooks", &body).await?.0, "200");
+            let (_, state) = visitor.good("GET /api/state", "").await?;
+            assert_eq!(state["hooksInstalled"], json!(on));
+        }
+        assert_eq!(visitor.good("POST /api/hooks", "{}").await?.0, "400");
+        assert_eq!(visitor.good("GET /api/state", "").await?.0, "200");
+        assert!(!*visitor.stopped.borrow());
+        assert_eq!(visitor.good("POST /api/shutdown", "").await?.0, "200");
+        assert!(*visitor.stopped.borrow_and_update());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_error_carries_a_code_to_translate() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        for (bad, code) in [
+            (r#"{"hide":"*"}"#, json!("nothingToHide")),
+            (
+                r#"{"settings":{"discordClientId":"12"}}"#,
+                json!("badApplicationId"),
+            ),
+            (r#"{"settings":{"language":"de"}}"#, Value::Null),
+        ] {
+            let (status, answer) = visitor.good("POST /api/change", bad).await?;
+            assert_eq!((status.as_str(), &answer["code"]), ("400", &code), "{bad}");
+        }
+        let change = r#"{"settings":{"language":"tr","discordClientId":"1585705796497440781"}}"#;
+        assert_eq!(visitor.good("POST /api/change", change).await?.0, "200");
+        let (_, state) = visitor.good("GET /api/state", "").await?;
+        assert_eq!(state["settings"]["language"], "tr");
+        assert_eq!(
+            visitor.settings.borrow().discord_app(),
+            "1585705796497440781"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_greeting_is_one_line_of_json() -> AppResult<()> {
+        let page = Page::open()?;
+        let greeting = page.greeting(47650);
+        assert!(!greeting.contains('\n'));
+        let greeting: Value = serde_json::from_str(&greeting)?;
+        let expected = json!({
+            "apiPort": page.port, "apiToken": page.key, "hookPort": 47650, "version": env!("CARGO_PKG_VERSION")
+        });
+        assert_eq!(greeting, expected);
+        Ok(())
+    }
+
+    /// Every text the page asks for exists in both languages, with the same gaps to fill.
+    #[test]
+    fn the_page_speaks_both_languages() -> AppResult<()> {
+        let texts: Value = serde_json::from_str(TEXTS)?;
+        let keys = |language: &str| -> Vec<String> {
+            texts[language]
+                .as_object()
+                .into_iter()
+                .flat_map(|texts| texts.keys().cloned())
+                .collect()
+        };
+        assert_eq!(keys("en"), keys("tr"));
+        let gaps = |text: &str| {
+            let mut gaps: Vec<String> = text
+                .split('{')
+                .skip(1)
+                .filter_map(|rest| Some(rest.split_once('}')?.0.to_owned()))
+                .collect();
+            gaps.sort();
+            gaps
+        };
+        let text = |language: &str, key: &str| {
+            texts[language][key].as_str().unwrap_or_default().to_owned()
+        };
+        for key in keys("en") {
+            let (en, tr) = (text("en", &key), text("tr", &key));
+            assert!(!en.is_empty() && !tr.is_empty(), "{key}");
+            assert_eq!(gaps(&en), gaps(&tr), "{key}");
+        }
+
+        let after = |source: &str, mark: &str| -> Vec<String> {
+            source
+                .split(mark)
+                .skip(1)
+                .filter_map(|rest| Some(rest.split_once('"')?.0.to_owned()))
+                .collect()
+        };
+        let (html, js) = (include_str!("page/index.html"), include_str!("page/app.js"));
+        let mut asked = after(html, "data-text=\"");
+        asked.extend(after(html, "data-label=\""));
+        asked.extend(
+            js.match_indices("t(\"")
+                // Not the end of another name, as in `list("`.
+                .filter(|(at, _)| !js[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '.'))
+                .filter_map(|(at, mark)| js[at + mark.len()..].split_once('"'))
+                .map(|(key, _)| key.to_owned()),
+        );
+        assert!(asked.len() > 40);
+        // The ones put together from a value the program sends.
+        asked.extend(Skin::ALL.map(|skin| format!("scene.{}", skin.key())));
+        for (group, values) in [
+            (
+                "status",
+                json!([
+                    Delivery::Offline,
+                    Delivery::UnknownApplication,
+                    Delivery::OnItsWay,
+                    Delivery::Done,
+                    Delivery::Refused
+                ]),
+            ),
+            (
+                "problem",
+                json!([
+                    Obstacle::AllHooksOff,
+                    Obstacle::AddressNotAllowed,
+                    Obstacle::Unreadable
+                ]),
+            ),
+            (
+                "error",
+                json!([
+                    complaint(&AppError::NothingToHide(String::new()))["code"],
+                    complaint(&AppError::BadApplicationId(String::new()))["code"]
+                ]),
+            ),
+        ] {
+            for value in values.as_array().into_iter().flatten() {
+                asked.push(format!("{group}.{}", value.as_str().unwrap_or_default()));
+            }
+        }
+        for key in asked {
+            assert_ne!(text("en", &key), "", "{key}");
+        }
         Ok(())
     }
 }

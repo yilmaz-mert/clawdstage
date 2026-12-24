@@ -16,6 +16,8 @@ use super::{
 use crate::{
     AppError, AppResult,
     discord::{Activity, DiscordClient},
+    identity,
+    settings::Settings,
 };
 
 /// Discord itself delays an app that connects more than twice a minute.
@@ -28,6 +30,8 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 pub enum Delivery {
     /// Discord does not answer, and shows nothing of ours.
     Offline,
+    /// Discord does not know the application the user has chosen, and shows nothing.
+    UnknownApplication,
     /// Discord still shows an older one, or none.
     OnItsWay,
     Done,
@@ -35,10 +39,12 @@ pub enum Delivery {
     Refused,
 }
 
-/// Runs until the sender is dropped. Only the newest card counts: ones it had no time for are skipped.
+/// Runs until the sender of cards is dropped. Only the newest card counts: ones it had no time for are
+/// skipped. `connect` is given the ID of the application to connect as.
 pub async fn publish<S, F>(
-    connect: impl Fn() -> F,
+    connect: impl Fn(String) -> F,
     mut desired: watch::Receiver<Option<Card>>,
+    mut settings: watch::Receiver<Settings>,
     delivery: watch::Sender<Delivery>,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,
@@ -47,35 +53,71 @@ pub async fn publish<S, F>(
     let mut limiter = Limiter::default();
     let mut retry = RETRY_FIRST;
     let mut said = None;
-    while desired.wait_for(Option::is_some).await.is_ok() {
-        let error = match connect().await {
-            Ok(mut discord) => {
-                tracing::info!("connected to Discord");
-                said = None;
-                let ended = keep_up(
-                    &mut discord,
-                    &mut desired,
-                    &mut limiter,
-                    &mut retry,
-                    &delivery,
-                )
-                .await;
-                delivery.send_replace(Delivery::Offline);
-                match ended {
-                    Some(error) => error,
-                    None => return,
-                }
+    loop {
+        let app = settings.borrow_and_update().discord_app().to_owned();
+        let is_own = app != identity::DISCORD_CLIENT_ID;
+        let visit = async {
+            if desired.wait_for(Option::is_some).await.is_err() {
+                return false;
             }
-            Err(error) => error,
+            let error = match connect(app.clone()).await {
+                Ok(mut discord) => {
+                    tracing::info!("connected to Discord");
+                    said = None;
+                    let ended = keep_up(
+                        &mut discord,
+                        &mut desired,
+                        &mut limiter,
+                        &mut retry,
+                        &delivery,
+                    )
+                    .await;
+                    delivery.send_replace(Delivery::Offline);
+                    match ended {
+                        Some(error) => error,
+                        None => return false,
+                    }
+                }
+                Err(error) => {
+                    // It is there, and has shown us the door.
+                    let refused = is_own && matches!(error, AppError::DiscordClosed(_));
+                    delivery.send_replace(match refused {
+                        true => Delivery::UnknownApplication,
+                        false => Delivery::Offline,
+                    });
+                    error
+                }
+            };
+            // Discord may stay closed for hours: the same reason is given once, not every minute.
+            let reason = error.to_string();
+            if said.as_ref() != Some(&reason) {
+                tracing::warn!("{reason}; trying again until it works");
+                said = Some(reason);
+            }
+            sleep(retry).await;
+            retry = (retry * 2).min(RETRY_MAX);
+            true
         };
-        // Discord may stay closed for hours: the same reason is given once, not every minute.
-        let reason = error.to_string();
-        if said.as_ref() != Some(&reason) {
-            tracing::warn!("{reason}; trying again until it works");
-            said = Some(reason);
+        let other_app = async {
+            let nobody = settings
+                .wait_for(|now| now.discord_app() != app)
+                .await
+                .is_err();
+            if nobody {
+                // Nobody is left to choose one.
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            goes_on = visit => if !goes_on { return },
+            // The connection ends here, and Discord takes the card down with it.
+            () = other_app => {
+                tracing::info!("another Discord application was chosen");
+                delivery.send_replace(Delivery::Offline);
+                retry = RETRY_FIRST;
+                said = None;
+            }
         }
-        sleep(retry).await;
-        retry = (retry * 2).min(RETRY_MAX);
     }
 }
 
@@ -160,6 +202,7 @@ mod tests {
     use super::*;
     use crate::{
         discord::{Image, ImageUrl, testing},
+        settings::Settings,
         state::Skin,
     };
 
@@ -183,30 +226,37 @@ mod tests {
     /// Accepts connections and passes on the other ends.
     struct Fake {
         desired: watch::Sender<Option<Card>>,
-        connections: mpsc::Receiver<DuplexStream>,
+        settings: watch::Sender<Settings>,
+        /// Each with the application it was opened for.
+        connections: mpsc::Receiver<(DuplexStream, Value)>,
         delivery: watch::Receiver<Delivery>,
     }
 
     fn start() -> Fake {
         let (desired, receiver) = watch::channel(None);
         let (sender, connections) = mpsc::channel(4);
-        let connect = move || {
+        let connect = move |app: String| {
             let sender = sender.clone();
             async move {
                 let (ours, mut theirs) = tokio::io::duplex(65_536);
                 let (client, greeted) = tokio::join!(
-                    DiscordClient::handshake(ours, "1"),
+                    DiscordClient::handshake(ours, &app),
                     testing::greet(&mut theirs)
                 );
-                greeted?;
-                sender.send(theirs).await.map_err(|_| gone())?;
+                let hello = greeted?;
+                sender
+                    .send((theirs, hello["client_id"].clone()))
+                    .await
+                    .map_err(|_| gone())?;
                 client
             }
         };
         let (report, delivery) = watch::channel(Delivery::Offline);
-        tokio::spawn(publish(connect, receiver, report));
+        let (settings, chosen) = watch::channel(Settings::default());
+        tokio::spawn(publish(connect, receiver, chosen, report));
         Fake {
             desired,
+            settings,
             connections,
             delivery,
         }
@@ -234,7 +284,7 @@ mod tests {
         let mut fake = start();
         let begin = Instant::now();
         fake.desired.send_replace(Some(card(Skin::Thinking, "one")));
-        let mut discord = fake.connections.recv().await.ok_or_else(gone)?;
+        let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
         assert_eq!(
             next(&mut discord, false)
                 .await?
@@ -264,7 +314,7 @@ mod tests {
         fake.desired
             .send_replace(Some(card(Skin::Coding, "still here")));
         for _ in 0..3 {
-            let mut discord = fake.connections.recv().await.ok_or_else(gone)?;
+            let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
             assert_eq!(
                 next(&mut discord, false)
                     .await?
@@ -279,7 +329,7 @@ mod tests {
     async fn a_refused_card_is_not_repeated() -> AppResult<()> {
         let mut fake = start();
         fake.desired.send_replace(Some(card(Skin::Coding, "bad")));
-        let mut discord = fake.connections.recv().await.ok_or_else(gone)?;
+        let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
         next(&mut discord, true).await?;
         next(&mut discord, true).await?;
         assert!(
@@ -302,7 +352,7 @@ mod tests {
         let mut fake = start();
         let begin = Instant::now();
         fake.desired.send_replace(Some(card(Skin::Coding, "a")));
-        let mut discord = fake.connections.recv().await.ok_or_else(gone)?;
+        let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
         next(&mut discord, false).await?;
         for word in ["b", "secret"] {
             fake.desired.send_replace(Some(card(Skin::Coding, word)));
@@ -344,7 +394,7 @@ mod tests {
     async fn a_refusal_leaves_no_old_card_and_revives_no_hidden_one() -> AppResult<()> {
         let mut fake = start();
         fake.desired.send_replace(Some(card(Skin::Coding, "old")));
-        let mut discord = fake.connections.recv().await.ok_or_else(gone)?;
+        let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
         next(&mut discord, false).await?;
         fake.desired.send_replace(Some(card(Skin::Coding, "new")));
         assert!(
@@ -374,6 +424,107 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_application_takes_over_at_once() -> AppResult<()> {
+        let mut fake = start();
+        fake.desired
+            .send_replace(Some(card(Skin::Coding, "same card")));
+        let (mut old, app) = fake.connections.recv().await.ok_or_else(gone)?;
+        assert_eq!(app, "1585705796497440780");
+        next(&mut old, false).await?;
+        fake.delivery
+            .wait_for(|now| *now == Delivery::Done)
+            .await
+            .map_err(|_| gone())?;
+
+        // Another setting is no reason to leave.
+        fake.settings
+            .send_modify(|settings| settings.show_file = true);
+        assert!(
+            timeout(Duration::from_secs(60), testing::receive(&mut old))
+                .await
+                .is_err()
+        );
+
+        let begin = Instant::now();
+        fake.settings.send_modify(|settings| {
+            settings.discord_client_id = Some("1585705796497440781".to_owned())
+        });
+        assert!(
+            testing::receive(&mut old).await.is_err(),
+            "the old connection is closed, and its card goes with it"
+        );
+        let (mut new, app) = fake.connections.recv().await.ok_or_else(gone)?;
+        assert_eq!(app, "1585705796497440781");
+        let sent = next(&mut new, false).await?;
+        assert_eq!(sent.map(|a| a["details"].clone()), Some(json!("same card")));
+        assert_eq!(begin.elapsed().as_secs(), 0);
+
+        fake.settings
+            .send_modify(|settings| settings.discord_client_id = None);
+        let (_, app) = fake.connections.recv().await.ok_or_else(gone)?;
+        assert_eq!(app, "1585705796497440780");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_application_discord_does_not_know_is_told_and_can_be_corrected() -> AppResult<()> {
+        let (desired, cards) = watch::channel(Some(card(Skin::Coding, "x")));
+        let mistaken = Settings {
+            discord_client_id: Some("1585705796497440781".to_owned()),
+            ..Settings::default()
+        };
+        let (settings, chosen) = watch::channel(mistaken);
+        let (report, mut delivery) = watch::channel(Delivery::Offline);
+        let (asked, mut asks) = mpsc::unbounded_channel();
+        tokio::spawn(publish(
+            move |app: String| {
+                let _ = asked.send(app);
+                async {
+                    Err::<DiscordClient<DuplexStream>, _>(AppError::DiscordClosed(
+                        "Invalid Client ID".to_owned(),
+                    ))
+                }
+            },
+            cards,
+            chosen,
+            report,
+        ));
+        assert_eq!(asks.recv().await.as_deref(), Some("1585705796497440781"));
+        delivery
+            .wait_for(|now| *now == Delivery::UnknownApplication)
+            .await
+            .map_err(|_| gone())?;
+        // It does not sit out the pause before the next try.
+        let begin = Instant::now();
+        settings.send_modify(|settings| settings.discord_client_id = None);
+        assert_eq!(asks.recv().await.as_deref(), Some("1585705796497440780"));
+        assert_eq!(begin.elapsed().as_secs(), 0);
+        delivery
+            .wait_for(|now| *now == Delivery::Offline)
+            .await
+            .map_err(|_| gone())?;
+
+        // Corrected while there is no card, it is not held against the new one either.
+        let mistaken = Some("1585705796497440781".to_owned());
+        settings.send_modify(|settings| settings.discord_client_id = mistaken);
+        delivery
+            .wait_for(|now| *now == Delivery::UnknownApplication)
+            .await
+            .map_err(|_| gone())?;
+        desired.send_replace(None);
+        sleep(RETRY_MAX * 2).await;
+        settings.send_modify(|settings| settings.discord_client_id = None);
+        timeout(
+            Duration::from_secs(1),
+            delivery.wait_for(|now| *now == Delivery::Offline),
+        )
+        .await
+        .map_err(|_| AppError::DiscordTimeout)?
+        .map_err(|_| gone())?;
         Ok(())
     }
 }

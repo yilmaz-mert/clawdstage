@@ -1,9 +1,6 @@
 //! Connects the parts: events in, cards out.
 
-use std::{
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::{
     sync::{mpsc, watch},
@@ -15,7 +12,6 @@ use crate::{
     event::{Millis, StageEvent},
     presence::{Card, Show, compose, filter},
     settings::Settings,
-    sources::claude::sessions::SessionFiles,
     state::{Scene, Stage},
 };
 
@@ -32,10 +28,13 @@ pub fn now() -> Millis {
 
 /// Runs until one of the channels has no other end any more. While paused there is no card, but what
 /// happens is still followed.
+///
+/// `look` asks the agents' own files what the events leave out. Without a session there is nothing to ask
+/// and no clock to watch: the task sleeps until the next event.
 pub async fn run(
     mut settings: watch::Receiver<Settings>,
     mut show: Show,
-    claude_dir: &Path,
+    mut look: impl FnMut() -> Vec<StageEvent>,
     mut events: mpsc::Receiver<StageEvent>,
     mut paused: watch::Receiver<bool>,
     cards: watch::Sender<Option<Card>>,
@@ -44,18 +43,18 @@ pub async fn run(
     let mut stage = Stage::new(0);
     let mut choices = settings.borrow_and_update().clone();
     let mut taken_back = 0_u32;
-    let mut files = SessionFiles::new(claude_dir);
     let profile = std::env::var("USERPROFILE").ok();
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut is_empty = true;
     loop {
-        let look = tokio::select! {
+        let is_time = tokio::select! {
             event = events.recv() => match event {
                 // A new session is looked up at once: it may be a script that must not be shown.
                 Some(event) => stage.apply(event, now()),
                 None => return Ok(()),
             },
-            _ = tick.tick() => true,
+            _ = tick.tick(), if !is_empty => true,
             changed = settings.changed() => match changed {
                 Ok(()) => false,
                 Err(_) => return Ok(()),
@@ -66,8 +65,8 @@ pub async fn run(
             },
             () = cards.closed() => return Ok(()),
         };
-        if look {
-            for said in files.poll() {
+        if is_time {
+            for said in look() {
                 stage.apply(said, now());
             }
         }
@@ -94,6 +93,8 @@ pub async fn run(
             }
             changed
         });
+        // By the same clock as the card: one that was still shown gets another look.
+        is_empty = stage.is_empty(now);
         let homes = stage.homes();
         projects.send_if_modified(|known| {
             let changed = known.as_slice() != homes;
@@ -107,12 +108,18 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    };
+
     use tokio::time::timeout;
 
     use super::*;
     use crate::{
         AppError,
         event::{EventKind, ToolKind},
+        sources::claude::sessions::SessionFiles,
         state::Skin,
         verbs::CustomVerbs,
     };
@@ -143,12 +150,12 @@ mod tests {
         let (pause, paused) = watch::channel(false);
         let (choose, settings) = watch::channel(settings);
         let (projects, known) = watch::channel(Vec::new());
-        let claude_dir = folder.path().to_owned();
+        let mut files = SessionFiles::new(folder.path());
         let running = tokio::spawn(async move {
             run(
                 settings,
                 Show::new(CustomVerbs::None, 1),
-                &claude_dir,
+                || files.poll(),
                 events,
                 paused,
                 cards,
@@ -212,5 +219,67 @@ mod tests {
         assert_eq!(*known.borrow(), [r"E:\secret", r"E:\app"]);
         drop(send);
         running.await.map_err(std::io::Error::other)?
+    }
+
+    /// The files are only of use while there is a session to say something about.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_looks_at_the_session_files_without_a_session() -> AppResult<()> {
+        let looks = Arc::new(AtomicU32::new(0));
+        let over = Arc::new(AtomicBool::new(false));
+        let (send, events) = mpsc::channel(8);
+        let (cards, mut card) = watch::channel(None);
+        let (_pause, paused) = watch::channel(false);
+        let (_choose, settings) = watch::channel(Settings::default());
+        let look = {
+            let (looks, over) = (Arc::clone(&looks), Arc::clone(&over));
+            move || {
+                looks.fetch_add(1, Relaxed);
+                if over.load(Relaxed) {
+                    vec![event("app", EventKind::Ended)]
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        tokio::spawn(run(
+            settings,
+            Show::new(CustomVerbs::None, 1),
+            look,
+            events,
+            paused,
+            cards,
+            watch::Sender::new(Vec::new()),
+        ));
+        let after = async |seconds| {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            looks.swap(0, Relaxed)
+        };
+        assert_eq!(after(60).await, 0, "nothing has happened yet");
+
+        let tell = async |kind| {
+            send.send(event("app", kind))
+                .await
+                .map_err(|_| AppError::DiscordTimeout)
+        };
+        // The end of a session nobody knew does not start anything.
+        tell(EventKind::Ended).await?;
+        assert_eq!(after(60).await, 0);
+
+        tell(EventKind::Prompt).await?;
+        assert!(
+            (59..=62).contains(&after(60).await),
+            "once a second while there is one"
+        );
+        assert!(card.borrow_and_update().is_some());
+
+        over.store(true, Relaxed);
+        after(2).await;
+        assert!(card.borrow_and_update().is_none());
+        assert_eq!(after(60).await, 0, "the last one has gone");
+
+        over.store(false, Relaxed);
+        tell(EventKind::Prompt).await?;
+        assert!(after(10).await >= 9, "and it starts again");
+        Ok(())
     }
 }

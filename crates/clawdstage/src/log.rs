@@ -24,6 +24,8 @@ pub fn start() {
         .with_writer(Mutex::new(file))
         .with_ansi(false)
         .with_target(false)
+        // To stderr, that is: a disk that is full must not end the program.
+        .log_internal_errors(false)
         .init();
 }
 

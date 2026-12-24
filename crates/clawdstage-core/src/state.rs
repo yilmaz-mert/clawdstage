@@ -356,6 +356,16 @@ impl Stage {
         scene
     }
 
+    /// Whether nothing can come of another look at the clock or the session files: whoever is left has
+    /// gone from the card, and will be heard when he goes on.
+    pub fn is_empty(&self, now: Millis) -> bool {
+        self.sessions.values().all(|session| {
+            session.quiet(now)
+                && (session.phase != Phase::Working
+                    || now.saturating_sub(session.last_event) >= HIDE_AFTER)
+        })
+    }
+
     pub const fn set_report_for(&mut self, report_for: Millis) {
         self.report_for = report_for;
     }
@@ -729,6 +739,27 @@ mod tests {
             },
         );
         assert_eq!(play.skin(HIDE_AFTER), None);
+    }
+
+    #[test]
+    fn the_stage_is_empty_when_no_session_can_come_back_unheard() {
+        let mut play = Play::new();
+        assert!(play.0.is_empty(T));
+        // At rest, but on the card until it has been quiet for long enough.
+        play.at(0, "a", None, Prompt).at(1, "a", None, Interrupted);
+        assert!(!play.0.is_empty(T + QUIET_AFTER));
+        assert_eq!(play.skin(QUIET_AFTER + 1), None);
+        assert!(play.0.is_empty(T + QUIET_AFTER + 1));
+        // In the middle of a turn only the session file tells that a question was answered.
+        play.at(QUIET_AFTER + 2, "a", None, PermissionAsked);
+        let silent = 2 * QUIET_AFTER + 2;
+        assert_eq!(play.skin(silent), None);
+        assert!(!play.0.is_empty(T + silent));
+        assert!(play.0.is_empty(T + QUIET_AFTER + 2 + HIDE_AFTER));
+        play.at(silent, "a", None, Prompt);
+        assert!(!play.0.is_empty(T + silent));
+        play.at(silent + 1, "a", None, Ended);
+        assert!(play.0.is_empty(T + silent + 1));
     }
 
     #[test]

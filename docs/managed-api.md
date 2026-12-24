@@ -1,0 +1,135 @@
+# Managed mode and the control API
+
+How another program, such as Vanta Deck, runs ClawdStage in the background and talks to it.
+
+## Start
+
+```text
+clawdstage-cli-x86_64-pc-windows-msvc.exe managed [--install-hooks]
+```
+
+There is no icon and no message box, and "start with Windows" is never touched. The settings are the same as those of ClawdStage on its own, `%APPDATA%\ClawdStage\settings.json`.
+
+| | |
+|---|---|
+| `--install-hooks` | The user has agreed, in your own window, that ClawdStage adds its hooks to Claude Code's settings while it runs. The consent is saved as `manageHooks`. |
+| without it | A consent saved earlier counts. Without one ClawdStage runs, but hears nothing until `POST /api/hooks`. |
+
+**stdin** has to be a pipe that you keep open and never write to. When it closes, ClawdStage ends. Windows closes it when your program ends or crashes, so nothing is left behind. Do not let other child processes inherit your end of it. With no stdin at all (`NUL`) ClawdStage ends at once.
+
+**stdout** carries exactly one line, as soon as both servers can be reached and the hooks, if the user has agreed to them, are in place:
+
+```json
+{"apiPort":51234,"apiToken":"<64 hex digits>","hookPort":47650,"version":"0.0.1"}
+```
+
+Ignore fields that you do not know. The port and the token of the API are new at every start; keep the token in memory only. `hookPort` is for Claude Code, not for you.
+
+**stderr** is the log. It holds no prompts, commands or tokens. Keep reading it, close it, or send it to `NUL`: a pipe that is open and full would stop ClawdStage. `RUST_LOG` has no effect in managed mode.
+
+If stdout ends without a line, the start has failed: the exit code is 1 and the last line on stderr says why. The usual reasons are that ClawdStage is running already (`port 47650 is taken`), that the Claude Code for the terminal is too old, or that a settings file is not valid JSON.
+
+## End
+
+Either way takes the hooks out of `~/.claude/settings.json`, leaves everything else in it as it was, and closes the connection to Discord, which takes the card down:
+
+- `POST /api/shutdown`
+- closing stdin
+
+The process then ends by itself within about two seconds, with exit code 0. Allow it up to five: Claude Code's settings may be busy for a moment. Exit code 1 means that something went wrong on the way; stderr says what, also if the hooks could not be removed.
+
+Do not kill the process, and do not put it into a job object that does: the hooks would stay, and Claude Code would show an error for each of them. If it has happened, the next start with consent followed by a normal end cleans up, and so does `hooks uninstall` below.
+
+## Requests
+
+HTTP/1.1 to `http://127.0.0.1:<apiPort>`, with
+
+```text
+Authorization: Bearer <apiToken>
+```
+
+`Host` has to be exactly `127.0.0.1:<apiPort>`. A request with a foreign `Origin` is refused, so send them from your backend, not from a web view. Bodies are JSON, up to 64 KiB.
+
+| Status | |
+|---|---|
+| 200 | Done. |
+| 400 | Not done. `{"error": "<English sentence>", "code": "nothingToHide" \| "badApplicationId" \| null}`. The sentence can quote the name of a project, so do not log it. |
+| 401, 403 | Wrong token; wrong `Host` or `Origin`. |
+
+### `GET /api/state`
+
+Cheap enough to ask once a second while somebody is looking.
+
+```json
+{
+  "version": "0.0.1",
+  "settings": { "showProject": true, "stealth": ["client"], "port": 47650, "manageHooks": true },
+  "paused": false,
+  "autostart": null,
+  "hooksInstalled": true,
+  "delivery": "done",
+  "live": { "type": 0, "details": "✻ Combing…", "state": "my-project" },
+  "projects": [{ "path": "C:\\Projects\\my-project", "name": "my-project", "hidden": false }],
+  "problems": []
+}
+```
+
+(`settings` and `live` are shortened here.)
+
+- `live`: the card as it is sent to Discord, in Discord's own field names, or `null`.
+- `delivery`: what became of it.
+  - `offline`: Discord does not answer, or there has been no card yet.
+  - `unknownApplication`: Discord does not accept `discordClientId`.
+  - `onItsWay`: Discord still shows the card before. This can take up to 20 seconds.
+  - `done`: Discord shows `live`.
+  - `refused`: Discord did not accept this card and shows none.
+- `projects`: the ones seen since the start. For the user's own eyes; do not store or send them.
+- `problems`: what in Claude Code's settings keeps the hooks from working: `allHooksOff`, `addressNotAllowed`, `unreadable`.
+- `autostart`: always `null` in managed mode.
+
+### `POST /api/change`
+
+Every field is optional. A request that is refused with 400 changes nothing.
+
+```json
+{
+  "paused": true,
+  "settings": { "showFile": true, "discordClientId": "1234567890123456789" },
+  "hide": "C:\\Projects\\client",
+  "unhide": "other"
+}
+```
+
+- `paused`: takes the card down at once, for example when a game starts, and brings it back. It is not saved: ClawdStage always starts unpaused.
+- `settings`: only the given ones change. They are saved and take effect at once.
+
+  | Name | Value | Default |
+  |---|---|---|
+  | `showProject`, `showAgents`, `showVerb`, `showTimer` | boolean | `true` |
+  | `showFolder`, `showFile` | boolean | `false` |
+  | `activityType` | `"playing"`, `"watching"` | `"playing"` |
+  | `reportSeconds` | whole number | `20` |
+  | `language` | `"en"`, `"tr"`, `null` for the browser's | `null` |
+  | `discordClientId` | 17 to 20 digits, `null` or `""` for ClawdStage's own | `null` |
+
+  `language` and `discordClientId` are left out of `GET /api/state` while they are `null`. `port`, `manageHooks` and `stealth` are not changed here.
+- `hide`: a full path hides everything below it, a bare name every folder called so. `unhide` takes an entry exactly as it stands in `settings.stealth`.
+
+### `POST /api/hooks`
+
+- `{"installed": true}`: the user has agreed. Adds the hooks now and at every later start. It asks Claude Code for its version first, so it can take a few seconds.
+- `{"installed": false}`: takes them out and takes the consent back.
+
+### `POST /api/shutdown`
+
+No body. Answers 200 and then ends as described above.
+
+### The settings page
+
+`http://127.0.0.1:<apiPort>/#<apiToken>`, opened in the user's browser, is ClawdStage's own settings page.
+
+## Uninstall
+
+1. If it is running: `POST /api/hooks` with `{"installed": false}`, then `POST /api/shutdown`, and wait for the process to end.
+2. If it is not: run `clawdstage-cli … hooks uninstall` and wait for exit code 0. It takes out hooks that a killed process has left and takes the consent back. It also switches off "start with Windows" of a ClawdStage that the user has installed separately, because without consent that one could only ask again.
+3. Delete the program and, if the user wants their settings gone, `%APPDATA%\ClawdStage`.

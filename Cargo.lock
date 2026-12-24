@@ -86,6 +86,8 @@ name = "clawdstage"
 version = "0.0.1"
 dependencies = [
  "clawdstage-core",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

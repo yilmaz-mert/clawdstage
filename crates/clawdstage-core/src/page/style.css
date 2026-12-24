@@ -119,6 +119,7 @@ button:hover { border-color: currentColor; }
 
 /* What a setting changes lights up on the card while it is pointed at. */
 [data-part] { border-radius: 3px; }
+[data-look="title"] [data-part="title"],
 [data-look="project"] [data-part="project"],
 [data-look="place"] [data-part="place"],
 [data-look="agents"] [data-part="agents"],
@@ -181,13 +182,19 @@ h2 + .row { margin-top: .75rem; }
 [role="switch"]:checked { background: var(--on); }
 [role="switch"]:checked::before { translate: 1.25rem; }
 
-select, #entry {
+select, #entry, #app {
   min-height: 2.25rem;
   padding: 0 .625rem;
   border: 1px solid var(--off);
   border-radius: 4px;
   background: var(--field);
 }
+
+#app { flex: none; width: 13rem; }
+
+summary { cursor: pointer; }
+summary h2 { display: inline; padding-left: .25rem; }
+details .row { margin-top: .75rem; }
 
 ul { list-style: none; }
 li {
@@ -219,6 +226,11 @@ body > .notice { width: min(100% - 2.5rem, 44rem); margin: 2rem auto; }
   border-radius: 4px;
   background: var(--ink);
   color: var(--paper);
+}
+
+@media (max-width: 34rem) {
+  details .row { display: grid; gap: .75rem; }
+  #app { width: 100%; }
 }
 
 /* The card stays in sight while its settings are changed. */

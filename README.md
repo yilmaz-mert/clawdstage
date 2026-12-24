@@ -43,11 +43,11 @@ You need Rust (the version in `rust-toolchain.toml` is picked up automatically) 
 
 There is no window, only Clawd's icon by the clock. A click opens the menu: settings, pause, start with Windows, quit.
 
-The settings open in your browser, on a page that only this computer can reach. It shows the card as it is now, or an example of each activity, and lets you choose what is on it and which projects are never shown.
+The settings open in your browser, on a page that only this computer can reach. It shows the card as it is now, or an example of each activity, and lets you choose what is on it and which projects are never shown. It speaks English and Turkish. Under "Advanced" you can use a Discord application of your own, whose name then stands on the card instead of ClawdStage.
 
 The first start asks before it touches anything. ClawdStage then adds its hooks to Claude Code's `settings.json` while it runs and takes them out when it ends. If it was killed, starting it again or `clawdstage-cli hooks uninstall` cleans up.
 
-`clawdstage-cli.exe` is the same for a terminal, with tools for testing. The log is `%LOCALAPPDATA%\ClawdStage\clawdstage.log`; the settings are kept in `%APPDATA%\ClawdStage\settings.json`.
+`clawdstage-cli.exe` is the same for a terminal, with tools for testing. `clawdstage-cli managed` is for programs that run ClawdStage in the background, such as Vanta Deck: see [docs/managed-api.md](docs/managed-api.md). The log is `%LOCALAPPDATA%\ClawdStage\clawdstage.log`; the settings are kept in `%APPDATA%\ClawdStage\settings.json`.
 
 ## Not affiliated
 
