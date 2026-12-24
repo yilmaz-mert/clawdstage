@@ -8,6 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{AppError, AppResult, discord::ActivityType, identity, paths};
 
@@ -69,16 +70,78 @@ impl Settings {
                 };
                 let settings: Self = serde_json::from_slice(without_bom(&bytes))
                     .map_err(|error| invalid(error.to_string()))?;
-                match settings.stealth.iter().find(|entry| !can_match(entry)) {
-                    Some(entry) => Err(invalid(format!(
-                        "the Stealth entry \"{entry}\" would hide nothing; give a full path or a folder name"
-                    ))),
-                    None => Ok(settings),
-                }
+                settings
+                    .check()
+                    .map_err(|error| invalid(error.to_string()))?;
+                Ok(settings)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn check(&self) -> AppResult<()> {
+        match self.stealth.iter().find(|entry| !can_match(entry)) {
+            Some(entry) => Err(AppError::InvalidInput(format!(
+                "\"{entry}\" would hide nothing; give a full path or a folder name"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Only the given values change. The ones that take effect at the next start are not for the page, and
+    /// the Stealth list changes entry by entry: a whole one could drop what was added elsewhere.
+    pub fn with(&self, changes: Map<String, Value>) -> AppResult<Self> {
+        let mut all = serde_json::to_value(self)?;
+        for (name, value) in changes {
+            match all.get_mut(&name) {
+                Some(old) if !["port", "manageHooks", "stealth"].contains(&name.as_str()) => {
+                    *old = value
+                }
+                _ => {
+                    return Err(AppError::InvalidInput(format!(
+                        "there is no setting \"{name}\""
+                    )));
+                }
+            }
+        }
+        let settings: Self = serde_json::from_value(all)?;
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Whether a card made under `old` could say more than one may say now.
+    pub fn takes_back_from(&self, old: &Self) -> bool {
+        let shown = |settings: &Self| {
+            [
+                settings.show_project,
+                settings.show_folder,
+                settings.show_file,
+                settings.show_agents,
+                settings.show_verb,
+                settings.show_timer,
+            ]
+        };
+        let less = shown(old)
+            .into_iter()
+            .zip(shown(self))
+            .any(|(old, new)| old && !new);
+        less || self
+            .stealth
+            .iter()
+            .any(|entry| !old.stealth.contains(entry))
+    }
+
+    pub fn hide(&mut self, entry: &str) -> AppResult<()> {
+        let entry = entry.trim();
+        if !self.stealth.iter().any(|known| known == entry) {
+            self.stealth.push(entry.to_owned());
+        }
+        self.check()
+    }
+
+    pub fn unhide(&mut self, entry: &str) {
+        self.stealth.retain(|known| known != entry);
     }
 
     pub fn save(&self, file: &Path) -> AppResult<()> {
@@ -100,13 +163,18 @@ impl Settings {
     }
 }
 
+/// `%USERPROFILE%` is not looked up; a single percent sign is part of a name.
+fn is_variable(part: &str) -> bool {
+    part.len() > 2 && part.starts_with('%') && part.ends_with('%')
+}
+
 /// Whether a Stealth entry has one of the two forms [`Settings::is_stealth`] understands.
 fn can_match(entry: &str) -> bool {
     let entry = entry.trim();
     let parts = paths::parts(entry);
-    let plain = parts
-        .iter()
-        .all(|part| !matches!(*part, "." | ".." | "~") && !part.contains(['*', '?', '%']));
+    let plain = parts.iter().all(|part| {
+        !matches!(*part, "." | ".." | "~") && !part.contains(['*', '?']) && !is_variable(part)
+    });
     let drive = parts.first().is_some_and(|first| {
         let mut chars = first.chars();
         matches!(
@@ -198,6 +266,36 @@ mod tests {
         ] {
             fs::write(&file, broken)?;
             assert!(Settings::load(&file).is_err(), "{broken}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changes_touch_nothing_else() -> AppResult<()> {
+        let settings = Settings {
+            stealth: vec!["x".to_owned()],
+            manage_hooks: true,
+            ..Settings::default()
+        };
+        let with = |json: &str| settings.with(serde_json::from_str(json)?);
+        let expected = Settings {
+            show_file: true,
+            ..settings.clone()
+        };
+        assert_eq!(with(r#"{"showFile":true}"#)?, expected);
+        assert!(settings.takes_back_from(&expected) && !expected.takes_back_from(&settings));
+        let mut hidden = settings.clone();
+        hidden.hide(r"E:\Work\100% Client")?;
+        assert!(hidden.is_stealth(r"E:\Work\100% Client\src"));
+        assert!(hidden.takes_back_from(&settings) && !settings.takes_back_from(&hidden));
+        for bad in [
+            r#"{"showFile":"yes"}"#,
+            r#"{"port":1}"#,
+            r#"{"manageHooks":false}"#,
+            r#"{"new":1}"#,
+            r#"{"stealth":["~/x"]}"#,
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
         }
         Ok(())
     }

@@ -1,10 +1,11 @@
-//! Draws the animated pixel art: `spritegen <folder>`.
+//! Draws the animated pixel art, `spritegen pictures <folder>`, and the program's icons,
+//! `spritegen icons <folder>`.
 //!
 //! The first frame of every animation works as a still picture, for clients that do not animate.
 
-mod badges;
 mod canvas;
 mod clawd;
+mod icon;
 mod scenes;
 
 use std::{
@@ -20,7 +21,7 @@ use scenes::{SCENES, Scene};
 
 #[derive(Debug, thiserror::Error)]
 enum SpriteError {
-    #[error("usage: spritegen <folder>")]
+    #[error("usage: spritegen pictures|icons <folder>")]
     Usage,
     #[error("a drawing thread panicked")]
     Panicked,
@@ -29,15 +30,6 @@ enum SpriteError {
     #[error(transparent)]
     Gif(#[from] gif::EncodingError),
 }
-
-type Badge = fn(usize) -> Canvas;
-
-/// Name, number of frames, hundredths of a second per frame.
-const BADGES: [(&str, usize, u16, Badge); 3] = [
-    ("busy", 8, 12, badges::busy),
-    ("team", 12, 12, badges::team),
-    ("done", 20, 10, badges::done),
-];
 
 fn write(
     path: &Path,
@@ -73,14 +65,26 @@ fn write_scene(folder: &Path, scene: &Scene) -> Result<String, SpriteError> {
     Ok(names)
 }
 
-/// One GIF per scene and outfit, the badges, and `index.txt`, from which the app picks.
 fn main() -> Result<(), SpriteError> {
-    let folder = std::env::args_os().nth(1).ok_or(SpriteError::Usage)?;
+    let mut args = std::env::args().skip(1);
+    let (Some(what), Some(folder)) = (args.next(), args.next()) else {
+        return Err(SpriteError::Usage);
+    };
     let folder = Path::new(&folder);
     std::fs::create_dir_all(folder)?;
-    for (name, frames, delay, draw) in BADGES {
-        write(&folder.join(format!("{name}.gif")), frames, delay, draw)?;
+    match what.as_str() {
+        "pictures" => write_pictures(folder),
+        "icons" => {
+            std::fs::write(folder.join("clawd.ico"), icon::ico(false))?;
+            std::fs::write(folder.join("clawd-paused.ico"), icon::ico(true))?;
+            Ok(())
+        }
+        _ => Err(SpriteError::Usage),
     }
+}
+
+/// One GIF per scene and outfit, and `index.txt`, from which the app picks.
+fn write_pictures(folder: &Path) -> Result<(), SpriteError> {
     let mut index = String::new();
     for some in SCENES.chunks(8) {
         let written: Vec<_> = std::thread::scope(|scope| {

@@ -55,6 +55,13 @@ fn index(letter: char) -> u8 {
         .unwrap_or_default()
 }
 
+pub fn rgb(letter: char) -> [u8; 3] {
+    COLORS
+        .iter()
+        .find(|(known, _)| *known == letter)
+        .map_or([0; 3], |(_, rgb)| *rgb)
+}
+
 /// A square of `side` × `side` big pixels.
 pub struct Canvas {
     side: i32,
@@ -62,7 +69,7 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    fn new(side: i32) -> Self {
+    pub fn new(side: i32) -> Self {
         let area = usize::try_from(side * side).unwrap_or_default();
         Self {
             side,
@@ -102,18 +109,6 @@ impl Canvas {
         canvas
     }
 
-    pub fn badge() -> Self {
-        let mut canvas = Self::new(16);
-        for y in 0..16_i32 {
-            for x in 0..16_i32 {
-                if x.min(15 - x) + y.min(15 - y) >= 3 {
-                    canvas.set(x, y, '1');
-                }
-            }
-        }
-        canvas
-    }
-
     pub fn set(&mut self, x: i32, y: i32, color: char) {
         if (0..self.side).contains(&x)
             && (0..self.side).contains(&y)
@@ -148,6 +143,19 @@ impl Canvas {
                 if color != ' ' {
                     self.set(x, y, color);
                 }
+            }
+        }
+    }
+
+    /// Every colour of `from` becomes the one at the same place in `to`.
+    pub fn recolor(&mut self, from: &str, to: &str) {
+        for pixel in &mut self.pixels {
+            if let Some(color) = from
+                .chars()
+                .zip(to.chars())
+                .find_map(|(from, to)| (from == *pixel).then_some(to))
+            {
+                *pixel = color;
             }
         }
     }

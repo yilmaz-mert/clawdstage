@@ -30,18 +30,22 @@ pub fn now() -> Millis {
         .unwrap_or_default()
 }
 
-/// Runs until the events or the cards have no other end any more.
+/// Runs until one of the channels has no other end any more. While paused there is no card, but what
+/// happens is still followed.
 pub async fn run(
-    settings: Settings,
+    mut settings: watch::Receiver<Settings>,
     mut show: Show,
     claude_dir: &Path,
     mut events: mpsc::Receiver<StageEvent>,
+    mut paused: watch::Receiver<bool>,
     cards: watch::Sender<Option<Card>>,
+    projects: watch::Sender<Vec<String>>,
 ) -> AppResult<()> {
-    let mut stage = Stage::new(Millis::from(settings.report_seconds) * 1_000);
+    let mut stage = Stage::new(0);
+    let mut choices = settings.borrow_and_update().clone();
+    let mut taken_back = 0_u32;
     let mut files = SessionFiles::new(claude_dir);
     let profile = std::env::var("USERPROFILE").ok();
-    let visible = |scene: &Scene| filter(scene, &settings, profile.as_deref());
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -52,6 +56,14 @@ pub async fn run(
                 None => return Ok(()),
             },
             _ = tick.tick() => true,
+            changed = settings.changed() => match changed {
+                Ok(()) => false,
+                Err(_) => return Ok(()),
+            },
+            changed = paused.changed() => match changed {
+                Ok(()) => false,
+                Err(_) => return Ok(()),
+            },
             () = cards.closed() => return Ok(()),
         };
         if look {
@@ -60,15 +72,33 @@ pub async fn run(
             }
         }
         let now = now();
+        let latest = settings.borrow_and_update().clone();
+        if latest.takes_back_from(&choices) {
+            taken_back = taken_back.wrapping_add(1);
+        }
+        choices = latest;
+        let visible = |scene: &Scene| filter(scene, &choices, profile.as_deref());
+        stage.set_report_for(Millis::from(choices.report_seconds) * 1_000);
+        let hidden = *paused.borrow_and_update();
         let card = stage
             .scene(now, |scene| visible(scene).is_some())
+            .filter(|_| !hidden)
             .and_then(|scene| visible(&scene))
-            .map(|view| compose(view, &settings, &mut show, now))
-            .transpose()?;
+            .map(|view| compose(view, &choices, &mut show, now))
+            .transpose()?
+            .map(|card| Card { taken_back, ..card });
         cards.send_if_modified(|current| {
             let changed = *current != card;
             if changed {
                 *current = card;
+            }
+            changed
+        });
+        let homes = stage.homes();
+        projects.send_if_modified(|known| {
+            let changed = known.as_slice() != homes;
+            if changed {
+                *known = homes.to_vec();
             }
             changed
         });
@@ -110,6 +140,9 @@ mod tests {
         };
         let (send, events) = mpsc::channel(8);
         let (cards, mut card) = watch::channel(None);
+        let (pause, paused) = watch::channel(false);
+        let (choose, settings) = watch::channel(settings);
+        let (projects, known) = watch::channel(Vec::new());
         let claude_dir = folder.path().to_owned();
         let running = tokio::spawn(async move {
             run(
@@ -117,7 +150,9 @@ mod tests {
                 Show::new(CustomVerbs::None, 1),
                 &claude_dir,
                 events,
+                paused,
                 cards,
+                projects,
             )
             .await
         });
@@ -149,6 +184,32 @@ mod tests {
             shown.map(|card| card.activity.state).as_deref(),
             Some("app")
         );
+        for (hide, visible) in [(true, false), (false, true)] {
+            pause.send_replace(hide);
+            timeout(Duration::from_secs(5), card.changed())
+                .await
+                .map_err(|_| AppError::DiscordTimeout)?
+                .map_err(|_| AppError::DiscordTimeout)?;
+            assert_eq!(card.borrow_and_update().is_some(), visible);
+        }
+        choose.send_modify(|settings| settings.show_project = false);
+        timeout(Duration::from_secs(5), card.changed())
+            .await
+            .map_err(|_| AppError::DiscordTimeout)?
+            .map_err(|_| AppError::DiscordTimeout)?;
+        assert_eq!(
+            card.borrow_and_update()
+                .as_ref()
+                .map(|card| card.taken_back),
+            Some(1)
+        );
+        choose.send_modify(|settings| settings.stealth.push("app".to_owned()));
+        timeout(Duration::from_secs(5), card.changed())
+            .await
+            .map_err(|_| AppError::DiscordTimeout)?
+            .map_err(|_| AppError::DiscordTimeout)?;
+        assert_eq!(*card.borrow_and_update(), None);
+        assert_eq!(*known.borrow(), [r"E:\secret", r"E:\app"]);
         drop(send);
         running.await.map_err(std::io::Error::other)?
     }

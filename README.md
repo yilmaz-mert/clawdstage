@@ -31,18 +31,23 @@ You need Rust (the version in `rust-toolchain.toml` is picked up automatically) 
 
 ```powershell
 ./scripts/cargo.ps1 test --workspace
-./scripts/cargo.ps1 run '--' probe --help
+./scripts/cargo.ps1 run --bin clawdstage-cli '--' probe --help
 ```
 
 ## Run
 
 ```powershell
 ./scripts/cargo.ps1 build --release
-./target/release/clawdstage.exe hooks install   # once: allow it to add its hooks
-./target/release/clawdstage.exe run             # until Ctrl+C
+./target/release/clawdstage.exe
 ```
 
-While it runs, its hooks are in Claude Code's `settings.json`. They are taken out when it ends, and `hooks uninstall` removes them for good.
+There is no window, only Clawd's icon by the clock. A click opens the menu: settings, pause, start with Windows, quit.
+
+The settings open in your browser, on a page that only this computer can reach. It shows the card as it is now, or an example of each activity, and lets you choose what is on it and which projects are never shown.
+
+The first start asks before it touches anything. ClawdStage then adds its hooks to Claude Code's `settings.json` while it runs and takes them out when it ends. If it was killed, starting it again or `clawdstage-cli hooks uninstall` cleans up.
+
+`clawdstage-cli.exe` is the same for a terminal, with tools for testing. The log is `%LOCALAPPDATA%\ClawdStage\clawdstage.log`; the settings are kept in `%APPDATA%\ClawdStage\settings.json`.
 
 ## Not affiliated
 
@@ -50,4 +55,4 @@ ClawdStage is an unofficial project. It is not made, endorsed or sponsored by An
 
 ## Licence
 
-[MIT](LICENSE) for the code. It does not cover the pictures of Clawd (`assets/` and the drawings in `tools/spritegen`): the character is not ours to license.
+[MIT](LICENSE) for the code. It does not cover the pictures of Clawd (`assets/`, the icons and the drawings in `tools/spritegen`): the character is not ours to license.

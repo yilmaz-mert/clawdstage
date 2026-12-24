@@ -3,6 +3,7 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::event::{EventKind, Millis, StageEvent, Status, ToolKind};
+use crate::paths;
 
 const SECOND: Millis = 1_000;
 const MINUTE: Millis = 60 * SECOND;
@@ -32,7 +33,6 @@ pub enum Skin {
 }
 
 impl Skin {
-    #[cfg(test)]
     pub const ALL: [Self; 8] = [
         Self::Thinking,
         Self::Coding,
@@ -201,6 +201,7 @@ pub struct Stage {
     sessions: BTreeMap<String, Session>,
     shown: Option<String>,
     report_for: Millis,
+    homes: Vec<String>,
 }
 
 impl Stage {
@@ -210,6 +211,7 @@ impl Stage {
             sessions: BTreeMap::new(),
             shown: None,
             report_for,
+            homes: Vec::new(),
         }
     }
 
@@ -352,6 +354,26 @@ impl Stage {
         let (id, scene) = chosen.unzip();
         self.shown = id;
         scene
+    }
+
+    pub const fn set_report_for(&mut self, report_for: Millis) {
+        self.report_for = report_for;
+    }
+
+    /// Where the sessions since the start were at home, in the order they came. For the user's own eyes
+    /// only, and never written down.
+    pub fn homes(&mut self) -> &[String] {
+        for session in self.sessions.values().filter(|session| session.eligible) {
+            if let Some(home) = &session.home
+                && !self
+                    .homes
+                    .iter()
+                    .any(|known| paths::same_folder(known, home))
+            {
+                self.homes.push(home.clone());
+            }
+        }
+        &self.homes
     }
 
     fn expire(&mut self, now: Millis) {

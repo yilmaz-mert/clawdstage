@@ -104,7 +104,7 @@ fn admit(desk: &Desk, headers: &HeaderMap) -> Result<(), StatusCode> {
 }
 
 /// Takes the same time wherever the first difference is.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
+pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b)) == 0
 }
 

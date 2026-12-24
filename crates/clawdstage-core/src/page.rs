@@ -1,0 +1,520 @@
+//! The settings page: a small web page for the user's own browser.
+//!
+//! It has an address of its own, apart from the one agents report to, on a port that changes every time.
+//! The key to it stands behind the `#` of the address, which browsers keep to themselves; without it
+//! nothing can be read or changed.
+
+use std::{net::TcpListener, path::PathBuf, sync::Mutex};
+
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, header},
+    middleware::{self, Next},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
+
+use crate::{
+    AppResult, engine,
+    event::Millis,
+    paths,
+    presence::{Card, Delivery, Show, compose, filter},
+    server::{new_token, same_secret},
+    settings::Settings,
+    state::{Scene, Skin},
+};
+
+const MAX_BODY: usize = 64 * 1024;
+
+/// Only our own files, and the pictures from where Discord gets them too.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+    img-src https://cdn.jsdelivr.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// A made-up project for the example.
+const EXAMPLE: &str = r"C:\Projects\my-project";
+const EXAMPLE_AGE: Millis = 754_000;
+
+/// The place on this PC, before anybody serves it.
+pub struct Page {
+    listener: TcpListener,
+    port: u16,
+    key: String,
+}
+
+/// "Start with Windows" is not the core's business.
+pub struct Autostart {
+    pub is_on: fn() -> bool,
+    pub set: fn(bool) -> AppResult<()>,
+}
+
+/// What the page shows and changes.
+pub struct Wires {
+    pub settings_file: PathBuf,
+    pub settings: watch::Sender<Settings>,
+    pub paused: watch::Sender<bool>,
+    pub autostart: Autostart,
+    pub live: watch::Receiver<Option<Card>>,
+    pub delivery: watch::Receiver<Delivery>,
+    pub projects: watch::Receiver<Vec<String>>,
+    /// Why Claude Code will not call us.
+    pub problems: Box<dyn Fn() -> Vec<&'static str> + Send + Sync>,
+}
+
+struct Desk {
+    host: String,
+    key: String,
+    opened: Millis,
+    /// With the last turn it was asked for.
+    example: Mutex<(Show, u32)>,
+    wires: Wires,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Change {
+    #[serde(default)]
+    settings: Map<String, Value>,
+    /// A Stealth entry to add, and one to take away.
+    hide: Option<String>,
+    unhide: Option<String>,
+    paused: Option<bool>,
+    autostart: Option<bool>,
+}
+
+impl Page {
+    pub fn open() -> AppResult<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            port: listener.local_addr()?.port(),
+            listener,
+            key: new_token()?,
+        })
+    }
+
+    /// For the user's browser only: it contains the key.
+    pub fn address(&self) -> String {
+        format!("http://127.0.0.1:{}/#{}", self.port, self.key)
+    }
+
+    /// Runs until the task is dropped.
+    pub async fn serve(self, wires: Wires, example: Show) -> AppResult<()> {
+        let desk: &'static Desk = Box::leak(Box::new(Desk {
+            host: format!("127.0.0.1:{}", self.port),
+            key: self.key,
+            opened: engine::now(),
+            example: Mutex::new((example, 0)),
+            wires,
+        }));
+        let router = Router::new()
+            .route(
+                "/",
+                get(|| file("text/html; charset=utf-8", include_str!("page/index.html"))),
+            )
+            .route(
+                "/style.css",
+                get(|| file("text/css; charset=utf-8", include_str!("page/style.css"))),
+            )
+            .route(
+                "/app.js",
+                get(|| {
+                    file(
+                        "text/javascript; charset=utf-8",
+                        include_str!("page/app.js"),
+                    )
+                }),
+            )
+            .route("/state/{skin}/{turn}", get(state))
+            .route("/change", post(change))
+            .layer(DefaultBodyLimit::max(MAX_BODY))
+            .layer(middleware::from_fn_with_state(desk, guard))
+            .with_state(desk);
+        let listener = tokio::net::TcpListener::from_std(self.listener)?;
+        Ok(axum::serve(listener, router).await?)
+    }
+}
+
+/// Another page in the same browser can send requests here: a foreign `Host` is DNS rebinding, a foreign
+/// `Origin` is that page.
+async fn guard(State(desk): State<&'static Desk>, request: Request, next: Next) -> Response<Body> {
+    let mut response = if is_ours(desk, request.headers()) {
+        next.run(request).await
+    } else {
+        answer(StatusCode::FORBIDDEN, &Value::Null)
+    };
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, POLICY),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn is_ours(desk: &Desk, headers: &HeaderMap) -> bool {
+    let origin = format!("http://{}", desk.host);
+    headers
+        .get(header::HOST)
+        .is_some_and(|host| host.as_bytes() == desk.host.as_bytes())
+        && headers
+            .get(header::ORIGIN)
+            .is_none_or(|given| given.as_bytes() == origin.as_bytes())
+}
+
+async fn file(
+    kind: &'static str,
+    text: &'static str,
+) -> ([(HeaderName, &'static str); 1], &'static str) {
+    ([(header::CONTENT_TYPE, kind)], text)
+}
+
+fn answer(status: StatusCode, body: &Value) -> Response<Body> {
+    let mut response = Response::new(Body::from(body.to_string()));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+fn may(desk: &Desk, headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
+        .is_some_and(|key| same_secret(key, desk.key.as_bytes()))
+}
+
+/// `skin` and `turn` choose the example: a new turn is a new picture.
+async fn state(
+    State(desk): State<&'static Desk>,
+    Path((skin, turn)): Path<(String, u32)>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    if !may(desk, &headers) {
+        return answer(StatusCode::UNAUTHORIZED, &Value::Null);
+    }
+    let Some(skin) = Skin::ALL.into_iter().find(|known| known.key() == skin) else {
+        return answer(StatusCode::NOT_FOUND, &Value::Null);
+    };
+    match describe(desk, skin, turn) {
+        Ok(state) => answer(StatusCode::OK, &state),
+        Err(error) => answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": error.to_string() }),
+        ),
+    }
+}
+
+fn describe(desk: &Desk, skin: Skin, turn: u32) -> AppResult<Value> {
+    let wires = &desk.wires;
+    let settings = wires.settings.borrow().clone();
+    let live = wires
+        .live
+        .borrow()
+        .as_ref()
+        .map(|card| card.activity.clone());
+    let projects: Vec<Value> = wires
+        .projects
+        .borrow()
+        .iter()
+        .map(|path| {
+            let name = paths::parts(path)
+                .last()
+                .copied()
+                .unwrap_or_default()
+                .to_owned();
+            json!({ "path": path, "name": name, "hidden": settings.is_stealth(path) })
+        })
+        .collect();
+    Ok(json!({
+        "settings": settings,
+        "paused": *wires.paused.borrow(),
+        "autostart": (wires.autostart.is_on)(),
+        "delivery": *wires.delivery.borrow(),
+        "live": live,
+        "example": example(desk, &settings, skin, turn)?.map(|card| card.activity),
+        "projects": projects,
+        "problems": (wires.problems)(),
+    }))
+}
+
+/// Goes the same way as a real card, so it shows what Discord would get. The Stealth list is left out:
+/// hiding a project called like ours is no reason to show nothing here.
+fn example(desk: &Desk, settings: &Settings, skin: Skin, turn: u32) -> AppResult<Option<Card>> {
+    let settings = Settings {
+        stealth: Vec::new(),
+        ..settings.clone()
+    };
+    let scene = Scene {
+        skin,
+        home: Some(EXAMPLE.to_owned()),
+        cwd: Some(EXAMPLE.to_owned()),
+        file: Some(format!(r"{EXAMPLE}\src\cards\deck.rs")),
+        agents: if skin == Skin::Swarm { 3 } else { 1 },
+        started_at: desk.opened.saturating_sub(EXAMPLE_AGE),
+    };
+    let Some(view) = filter(&scene, &settings, None) else {
+        return Ok(None);
+    };
+    let mut example = desk
+        .example
+        .lock()
+        .map_err(|_| std::io::Error::other("the example is broken"))?;
+    let (show, last) = &mut *example;
+    if turn > *last {
+        *last = turn;
+        show.renew();
+    }
+    compose(view, &settings, show, engine::now()).map(Some)
+}
+
+async fn change(
+    State(desk): State<&'static Desk>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if !may(desk, &headers) {
+        return answer(StatusCode::UNAUTHORIZED, &Value::Null);
+    }
+    match apply(&desk.wires, &body) {
+        Ok(()) => answer(StatusCode::OK, &json!({})),
+        Err(error) => {
+            // Not why: the reason can quote the project the user wants to hide.
+            tracing::warn!("a change on the settings page was not made");
+            answer(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": error.to_string() }),
+            )
+        }
+    }
+}
+
+fn apply(wires: &Wires, body: &[u8]) -> AppResult<()> {
+    let change: Change = serde_json::from_slice(body)?;
+    if !change.settings.is_empty() || change.hide.is_some() || change.unhide.is_some() {
+        // The file may have been edited by hand since the start. One that cannot be read is not replaced.
+        let old = if wires.settings_file.exists() {
+            Settings::load(&wires.settings_file)?
+        } else {
+            wires.settings.borrow().clone()
+        };
+        let mut new = old.with(change.settings)?;
+        if let Some(entry) = change.unhide {
+            new.unhide(&entry);
+        }
+        if let Some(entry) = change.hide {
+            new.hide(&entry)?;
+        }
+        new.save(&wires.settings_file)?;
+        wires.settings.send_replace(new);
+    }
+    if let Some(paused) = change.paused {
+        wires.paused.send_replace(paused);
+    }
+    if let Some(on) = change.autostart {
+        (wires.autostart.set)(on)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    use super::*;
+    use crate::{AppError, verbs::CustomVerbs};
+
+    struct Visitor {
+        host: String,
+        key: String,
+        settings: watch::Receiver<Settings>,
+        paused: watch::Receiver<bool>,
+        folder: tempfile::TempDir,
+    }
+
+    impl Visitor {
+        fn start() -> AppResult<Self> {
+            let folder = tempfile::tempdir()?;
+            let page = Page::open()?;
+            let settings = watch::Sender::new(Settings {
+                manage_hooks: true,
+                ..Settings::default()
+            });
+            let paused = watch::Sender::new(false);
+            let visitor = Self {
+                host: format!("127.0.0.1:{}", page.port),
+                key: page.key.clone(),
+                settings: settings.subscribe(),
+                paused: paused.subscribe(),
+                folder,
+            };
+            let wires = Wires {
+                settings_file: visitor.folder.path().join("settings.json"),
+                settings,
+                paused,
+                autostart: Autostart {
+                    is_on: || true,
+                    set: |_| Err(AppError::DiscordTimeout),
+                },
+                live: watch::channel(None).1,
+                delivery: watch::channel(Delivery::Offline).1,
+                projects: watch::channel(vec![r"E:\Work\App".to_owned()]).1,
+                problems: Box::new(Vec::new),
+            };
+            tokio::spawn(page.serve(wires, Show::new(CustomVerbs::None, 1)));
+            Ok(visitor)
+        }
+
+        async fn send(&self, line: &str, headers: &str, body: &str) -> AppResult<(String, String)> {
+            let mut stream = TcpStream::connect(&self.host).await?;
+            let length = body.len();
+            let request = format!(
+                "{line} HTTP/1.1\r\nConnection: close\r\n{headers}\r\nContent-Length: {length}\r\n\r\n{body}"
+            );
+            stream.write_all(request.as_bytes()).await?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await?;
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+            Ok((head.to_owned(), body.to_owned()))
+        }
+
+        async fn good(&self, line: &str, body: &str) -> AppResult<(String, Value)> {
+            let headers = format!(
+                "Host: {0}\r\nOrigin: http://{0}\r\nAuthorization: Bearer {1}",
+                self.host, self.key
+            );
+            let (head, body) = self.send(line, &headers, body).await?;
+            let status = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            Ok((status, serde_json::from_str(&body)?))
+        }
+    }
+
+    #[tokio::test]
+    async fn strangers_see_and_change_nothing() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        let (host, key) = (&visitor.host, &visitor.key);
+        let change = r#"{"paused":true}"#;
+        for (headers, status) in [
+            (format!("Host: {host}"), "401"),
+            (
+                format!("Host: {host}\r\nAuthorization: Bearer {key}x"),
+                "401",
+            ),
+            (
+                format!("Host: evil.example\r\nAuthorization: Bearer {key}"),
+                "403",
+            ),
+            (
+                format!(
+                    "Host: {host}\r\nOrigin: http://evil.example\r\nAuthorization: Bearer {key}"
+                ),
+                "403",
+            ),
+            (
+                format!("Host: {host}\r\nOrigin: null\r\nAuthorization: Bearer {key}"),
+                "403",
+            ),
+        ] {
+            for line in ["GET /state/coding/0", "POST /change"] {
+                let (head, _) = visitor.send(line, &headers, change).await?;
+                assert!(
+                    head.starts_with(&format!("HTTP/1.1 {status} ")),
+                    "{line} {headers}: {head}"
+                );
+            }
+        }
+        assert!(!*visitor.paused.borrow());
+        // The page itself holds no secret, and says so little about itself that it needs none.
+        let (head, body) = visitor.send("GET /", &format!("Host: {host}"), "").await?;
+        assert!(
+            head.starts_with("HTTP/1.1 200 ")
+                && head.contains("content-security-policy: default-src 'none'")
+        );
+        assert!(!body.contains(key.as_str()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_change_is_kept_and_takes_effect() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        let example = async |turn: u32| -> AppResult<Value> {
+            let (_, state) = visitor
+                .good(&format!("GET /state/swarm/{turn}"), "")
+                .await?;
+            Ok(state["example"].clone())
+        };
+        let first = example(0).await?;
+        assert_eq!(first["state"], json!("my-project · 3 agents"));
+        assert_eq!(example(0).await?, first);
+        assert_ne!(example(1).await?["assets"], first["assets"]);
+
+        let change = r#"{"settings":{"showFile":true},"hide":" app ","paused":true}"#;
+        assert_eq!(visitor.good("POST /change", change).await?.0, "200");
+        assert_eq!(
+            example(1).await?["state"],
+            json!("my-project · deck.rs · 3 agents")
+        );
+        let saved = Settings::load(&visitor.folder.path().join("settings.json"))?;
+        assert!(saved.show_file && saved.manage_hooks);
+        assert_eq!(*visitor.settings.borrow(), saved);
+        assert!(*visitor.paused.borrow());
+        let (_, state) = visitor.good("GET /state/coding/0", "").await?;
+        assert_eq!(
+            state["projects"],
+            json!([{ "path": r"E:\Work\App", "name": "App", "hidden": true }])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_bad_change_is_explained_and_changes_nothing() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        for bad in [
+            "",
+            "{",
+            r#"{"hide":"*"}"#,
+            r#"{"settings":{"stealth":[]}}"#,
+            r#"{"settings":{"port":1}}"#,
+            r#"{"other":1}"#,
+            r#"{"autostart":true}"#,
+        ] {
+            let (status, answer) = visitor.good("POST /change", bad).await?;
+            assert_eq!(status, "400", "{bad}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .is_some_and(|error| !error.is_empty()),
+                "{bad}"
+            );
+        }
+        // A file broken by hand is left for the user to mend.
+        let file = visitor.folder.path().join("settings.json");
+        std::fs::write(&file, "{ broken")?;
+        assert_eq!(
+            visitor
+                .good("POST /change", r#"{"settings":{"showFile":true}}"#)
+                .await?
+                .0,
+            "400"
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "{ broken");
+        assert!(!visitor.settings.borrow().show_file);
+        Ok(())
+    }
+}

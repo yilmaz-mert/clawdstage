@@ -1,15 +1,20 @@
-//! `clawdstage hooks`: the user's consent to hooks in Claude Code's settings, and a look at them.
+//! `clawdstage-cli hooks`: the user's consent to hooks in Claude Code's settings, and a look at them.
 //!
-//! The hooks themselves come and go with `clawdstage run`: left behind, every event would show an
+//! The hooks themselves come and go with ClawdStage: left behind, every event would show an
 //! error in Claude Code.
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
 
 use clawdstage_core::{
     AppError, AppResult, server,
     settings::{Settings, config_dir, write_atomic},
     sources::claude::{self, MIN_VERSION, install},
 };
+
+use crate::autostart;
+
+/// Or a console would flash up under the program that has none.
+const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The files behind the hooks.
 pub struct Places {
@@ -60,15 +65,8 @@ pub fn run(args: &[String]) -> AppResult<()> {
         .as_slice()
     {
         ["install"] => {
-            let mut settings = Settings::load(&places.settings)?;
-            check_version()?;
-            settings.manage_hooks = true;
-            settings.save(&places.settings)?;
-            warn_about_obstacles(&places, settings.port)?;
-            tracing::info!(
-                "from now on `clawdstage run` adds its hooks to {} and takes them out when it ends",
-                places.claude_settings.display()
-            );
+            install(&places)?;
+            obstacles(&places, Settings::load(&places.settings)?.port)?;
         }
         ["uninstall"] => {
             // First the hooks: they must go even if our own settings cannot be read.
@@ -76,6 +74,8 @@ pub fn run(args: &[String]) -> AppResult<()> {
             let mut settings = Settings::load(&places.settings)?;
             settings.manage_hooks = false;
             settings.save(&places.settings)?;
+            // It could only ask for the consent that was just taken back.
+            autostart::set(false)?;
             tracing::info!(
                 "no ClawdStage hooks are left in {}",
                 places.claude_settings.display()
@@ -90,28 +90,45 @@ pub fn run(args: &[String]) -> AppResult<()> {
                 "{}",
                 places.claude_settings.display()
             );
-            warn_about_obstacles(&places, settings.port)?;
+            obstacles(&places, settings.port)?;
         }
         _ => {
             return Err(AppError::InvalidInput(
-                "usage: clawdstage hooks install|uninstall|status".to_owned(),
+                "usage: clawdstage-cli hooks install|uninstall|status".to_owned(),
             ));
         }
     }
     Ok(())
 }
 
-pub fn warn_about_obstacles(places: &Places, port: u16) -> AppResult<()> {
-    for obstacle in install::obstacles(&places.claude_settings, port)? {
+/// Notes the user's consent.
+pub fn install(places: &Places) -> AppResult<()> {
+    // First, for it takes a while: the page may save something in the meantime.
+    check_version()?;
+    let mut settings = Settings::load(&places.settings)?;
+    settings.manage_hooks = true;
+    settings.save(&places.settings)?;
+    tracing::info!(
+        "from now on ClawdStage adds its hooks to {} while it runs",
+        places.claude_settings.display()
+    );
+    Ok(())
+}
+
+/// What in Claude Code's own settings keeps it from calling us.
+pub fn obstacles(places: &Places, port: u16) -> AppResult<Vec<&'static str>> {
+    let found = install::obstacles(&places.claude_settings, port)?;
+    for obstacle in &found {
         tracing::warn!("Claude Code will not call us: {obstacle}");
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Only the terminal's Claude Code can be asked; VS Code brings its own, which updates itself.
 fn check_version() -> AppResult<()> {
     let answer = Command::new("cmd")
         .args(["/d", "/c", "claude --version"])
+        .creation_flags(NO_WINDOW)
         .output()?;
     let text = String::from_utf8_lossy(&answer.stdout);
     match parse_version(&text) {

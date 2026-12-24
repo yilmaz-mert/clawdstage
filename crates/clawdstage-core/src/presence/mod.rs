@@ -10,4 +10,4 @@ pub use card::{Card, Show, compose};
 #[cfg(test)]
 pub use gallery::all_scenes;
 pub use privacy::{View, filter};
-pub use publisher::publish;
+pub use publisher::{Delivery, publish};

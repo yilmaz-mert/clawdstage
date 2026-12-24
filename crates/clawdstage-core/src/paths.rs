@@ -13,6 +13,11 @@ pub fn same(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
+/// Whether both name the same folder.
+pub fn same_folder(a: &str, b: &str) -> bool {
+    below(a, b).is_some_and(|rest| rest.is_empty())
+}
+
 /// What is left of `path` below `base`; `None` when it lies elsewhere.
 pub fn below<'a>(base: &str, path: &'a str) -> Option<Vec<&'a str>> {
     let base = parts(base);

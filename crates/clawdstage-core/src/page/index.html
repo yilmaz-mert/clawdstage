@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>ClawdStage settings</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body>
+    <p class="notice" id="stopped" role="alert" hidden></p>
+    <div id="page" hidden>
+      <header class="stage" id="stage">
+        <svg class="light" viewBox="0 0 160 48" preserveAspectRatio="xMidYMin meet" aria-hidden="true">
+          <path d="M62 0h36v4h-36zM58 4h44v4h-44zM54 8h52v4h-52zM50 12h60v4h-60zM46 16h68v4h-68zM42 20h76v4h-76zM38 24h84v4h-84zM34 28h92v4h-92zM30 32h100v4h-100zM26 36h108v4h-108zM22 40h116v4h-116zM18 44h124v4h-124z"/>
+        </svg>
+        <div class="top">
+          <h1>ClawdStage</h1>
+          <button type="button" id="pause">Pause</button>
+        </div>
+        <section class="card" id="card" aria-label="The card on Discord">
+          <p data-part="kind" id="kind"></p>
+          <img id="picture" alt="" width="84" height="84" crossorigin="anonymous">
+          <div class="lines">
+            <strong>ClawdStage</strong>
+            <span data-part="words" id="words"></span>
+            <span id="where"></span>
+            <span data-part="timer" id="timer"></span>
+          </div>
+        </section>
+        <p class="card nothing" id="nothing">No card right now</p>
+        <p class="status" id="status" role="status"></p>
+      </header>
+
+      <main>
+        <fieldset class="scenes">
+          <legend>Preview</legend>
+          <div class="choices" id="scenes"></div>
+          <button type="button" class="plain" id="another">Another picture</button>
+        </fieldset>
+
+        <div class="notice" id="problems" role="alert" hidden></div>
+
+        <section aria-labelledby="on-card">
+          <h2 id="on-card">On the card</h2>
+          <p class="hint">Everyone who can see your Discord profile can see these. Changes are saved at once.</p>
+          <label class="row" data-look="project">
+            <span><b>Project name</b><small>The name of the folder you work in</small></span>
+            <input type="checkbox" role="switch" data-setting="showProject">
+          </label>
+          <label class="row" data-look="place">
+            <span><b>Subfolder</b><small>Where in the project the file is</small></span>
+            <input type="checkbox" role="switch" data-setting="showFolder">
+          </label>
+          <label class="row" data-look="place">
+            <span><b>File name</b><small>The file Claude reads or edits</small></span>
+            <input type="checkbox" role="switch" data-setting="showFile">
+          </label>
+          <label class="row" data-look="agents">
+            <span><b>Number of agents</b><small>When more than one is at work</small></span>
+            <input type="checkbox" role="switch" data-setting="showAgents">
+          </label>
+          <label class="row" data-look="words">
+            <span><b>Playful words</b><small>Off shows a plain word, such as “Editing code”</small></span>
+            <input type="checkbox" role="switch" data-setting="showVerb">
+          </label>
+          <label class="row" data-look="timer">
+            <span><b>Running time</b><small>How long the session has been going</small></span>
+            <input type="checkbox" role="switch" data-setting="showTimer">
+          </label>
+          <label class="row" data-look="kind">
+            <span><b>First line</b><small>How Discord introduces the card</small></span>
+            <select data-setting="activityType">
+              <option value="playing">Playing</option>
+              <option value="watching">Watching</option>
+            </select>
+          </label>
+          <label class="row" data-look="words">
+            <span><b>Finished work stays for</b><small>Then the card goes back to idle</small></span>
+            <select data-setting="reportSeconds" data-number></select>
+          </label>
+        </section>
+
+        <section aria-labelledby="hidden">
+          <h2 id="hidden">Hidden projects</h2>
+          <p class="hint">Work in these never reaches Discord.</p>
+          <ul id="entries"></ul>
+          <form id="add">
+            <label for="entry">Folder name or full path</label>
+            <input id="entry" autocomplete="off" spellcheck="false" required>
+            <button type="submit">Hide</button>
+          </form>
+          <div id="seen" hidden>
+            <h3>Seen since ClawdStage started</h3>
+            <ul id="projects"></ul>
+          </div>
+        </section>
+
+        <section aria-labelledby="computer">
+          <h2 id="computer">This computer</h2>
+          <label class="row">
+            <span><b>Start with Windows</b><small>The icon appears by the clock after you sign in</small></span>
+            <input type="checkbox" role="switch" id="autostart">
+          </label>
+        </section>
+      </main>
+      <footer>Unofficial fan project, not connected with Anthropic or Discord.</footer>
+    </div>
+    <p class="toast" id="toast" role="alert" hidden></p>
+    <noscript><p class="notice">This page needs JavaScript.</p></noscript>
+  </body>
+</html>

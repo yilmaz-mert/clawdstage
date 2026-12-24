@@ -18,6 +18,9 @@ pub struct Card {
     /// A change of skin is worth a reserved update, new words are not.
     pub skin: Skin,
     pub activity: Activity,
+    /// How often the user has taken something back from the cards. A card with a new number replaces one
+    /// that says more than it may.
+    pub taken_back: u32,
 }
 
 /// The words and pictures to choose from, and what was chosen last.
@@ -33,6 +36,10 @@ impl Show {
             verbs: Verbs::new(custom, seed),
             gallery: Gallery::new(seed.rotate_left(32)),
         }
+    }
+
+    pub fn renew(&mut self) {
+        self.gallery.renew();
     }
 }
 
@@ -64,21 +71,10 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
             details,
             state,
             large: Some(image(&picture.file(), label)?),
-            small: badge(view.skin)
-                .map(|(file, text)| image(file, text))
-                .transpose()?,
             started_at: view.started_at,
         },
+        taken_back: 0,
     })
-}
-
-const fn badge(skin: Skin) -> Option<(&'static str, &'static str)> {
-    match skin {
-        Skin::Swarm => Some(("team.gif", "A team at work")),
-        Skin::Reporting => Some(("done.gif", "Done")),
-        Skin::Waiting | Skin::Idle => None,
-        _ => Some(("busy.gif", "Working")),
-    }
 }
 
 fn image(file: &str, text: &str) -> AppResult<Image> {
@@ -122,7 +118,6 @@ mod tests {
         let card = compose(view(Skin::Coding), &settings, &mut show, 1)?;
         assert_eq!(card.activity.details, "✻ Moonwalking…");
         assert_eq!(card.activity.state, "app · src/x.rs · 3 agents");
-        assert!(card.activity.small.is_some());
         assert!(
             card.activity
                 .large
@@ -130,7 +125,6 @@ mod tests {
         );
         let waiting = compose(view(Skin::Waiting), &settings, &mut show, 1)?;
         assert_ne!(waiting.activity.details, "✻ Moonwalking…");
-        assert!(waiting.activity.small.is_none());
         let plain = compose(
             view(Skin::Coding),
             &Settings {

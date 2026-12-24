@@ -7,19 +7,22 @@ Windows-only Rust app that shows coding-agent activity as Discord Rich Presence.
 ./scripts/cargo.ps1 fmt --all --check
 ./scripts/cargo.ps1 clippy --workspace --all-targets '--' -D warnings
 ./scripts/cargo.ps1 test --workspace
-./scripts/cargo.ps1 run -p spritegen '--' assets/v1   # redraw the GIFs
+./scripts/cargo.ps1 run -p spritegen '--' pictures assets/v1              # redraw the GIFs
+./scripts/cargo.ps1 run -p spritegen '--' icons crates/clawdstage/icons   # redraw the icons
 ```
 Quote the `'--'`: PowerShell drops a bare one. Plain `cargo` may fail with `LNK1104: msvcrt.lib` when an incomplete Visual Studio is found first; the script loads a complete one. A change is done when all three checks pass.
 
 ## Layout
 - `crates/clawdstage-core`: everything that can be tested without a window. `identity.rs` is the only place for the app name, the Discord application ID and the image address.
-- `crates/clawdstage`: the program.
-- `tools/spritegen`: draws the animated GIFs.
+- `crates/clawdstage-core/src/page.rs` and `page/`: the settings page, served on a port and with a key that are new at every start. Plain HTML, CSS and JS, compiled in.
+- `crates/clawdstage`: two programs around one library. `clawdstage` is the icon by the clock (`tray.rs`, no console, logs to a file); `clawdstage-cli` is the same work in a terminal.
+- `tools/spritegen`: draws the animated GIFs and the icons.
 
 ## Rules
-- `unsafe`, `unwrap`, `expect`, `panic!` and print macros are denied. Errors are `AppError` variants; tests return `Result`. Logging is `tracing`.
+- `unsafe`, `unwrap`, `expect`, `panic!` and print macros are denied. Windows is called through `winsafe`. Errors are `AppError` variants; tests return `Result`. Logging is `tracing`.
 - Prompts, commands, file contents and tokens are never stored, logged or published.
 - The hook server always answers with an empty 204: a body could approve or deny a permission for the user.
+- The settings page answers only to its own `Host`, `Origin` and key, loads nothing but its own files and the pictures, and puts text in as text, never as HTML.
 - Discord accepts 5 presence updates per 20 seconds, shared with the user's other apps. Motion comes from the GIFs, not from text updates.
 - The mascot is Clawd, as unofficial fan art: drawn by `spritegen`, never copied from official art or other fans' designs, and never the Claude logo. The pictures are not under the MIT licence.
 - `assets/v1/index.txt` is compiled into the program. A new scene needs an entry in `SCENES` (spritegen) and phrases in `verbs.rs`; a test compares them.

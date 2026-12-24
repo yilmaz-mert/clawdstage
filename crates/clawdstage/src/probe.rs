@@ -1,4 +1,4 @@
-//! `clawdstage probe`: puts a card with constant text on the user's profile, to see with one's own
+//! `clawdstage-cli probe`: puts a card with constant text on the user's profile, to see with one's own
 //! eyes what Discord does with it. Nothing about the user's work is read or shown.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,7 +9,7 @@ use clawdstage_core::{
     identity,
 };
 
-const HELP: &str = "clawdstage probe [options]
+const HELP: &str = "clawdstage-cli probe [options]
   --type playing|watching         kind of activity (default: playing)
   --display name|state|details    line shown in the member list (default: name)
   --no-timer                      send no start time
@@ -107,8 +107,7 @@ fn card(
         status_display: display,
         details: format!("details line ({kind:?})"),
         state: format!("state line (display: {display:?})"),
-        large: Some(image("thinking-hatching-plain.gif", "large image text")?),
-        small: Some(image("busy.gif", "small image text")?),
+        large: Some(image("thinking-hatching-plain.gif", "image text")?),
         started_at,
     })
 }

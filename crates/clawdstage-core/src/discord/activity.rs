@@ -79,7 +79,6 @@ pub struct Activity {
     pub details: String,
     pub state: String,
     pub large: Option<Image>,
-    pub small: Option<Image>,
     /// Unix time in milliseconds.
     pub started_at: Option<u64>,
 }
@@ -91,14 +90,9 @@ struct Timestamps {
 
 #[derive(Serialize)]
 struct Assets<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    large_image: Option<&'a str>,
+    large_image: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     large_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    small_image: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    small_text: Option<String>,
 }
 
 impl Serialize for Activity {
@@ -115,12 +109,10 @@ impl Serialize for Activity {
         if let Some(start) = self.started_at {
             map.serialize_field("timestamps", &Timestamps { start })?;
         }
-        if self.large.is_some() || self.small.is_some() {
+        if let Some(image) = &self.large {
             let assets = Assets {
-                large_image: self.large.as_ref().map(|image| image.url.0.as_str()),
-                large_text: self.large.as_ref().and_then(|image| fit(&image.text)),
-                small_image: self.small.as_ref().map(|image| image.url.0.as_str()),
-                small_text: self.small.as_ref().and_then(|image| fit(&image.text)),
+                large_image: &image.url.0,
+                large_text: fit(&image.text),
             };
             map.serialize_field("assets", &assets)?;
         }
@@ -193,10 +185,6 @@ mod tests {
                 url: ImageUrl::new("https://example.com/a.gif")?,
                 text: "Large".to_owned(),
             }),
-            small: Some(Image {
-                url: ImageUrl::new("https://example.com/b.gif")?,
-                text: String::new(),
-            }),
             started_at: Some(1_700_000_000_000),
         };
         assert_eq!(
@@ -210,7 +198,6 @@ mod tests {
                 "assets": {
                     "large_image": "https://example.com/a.gif",
                     "large_text": "Large",
-                    "small_image": "https://example.com/b.gif",
                 },
             })
         );

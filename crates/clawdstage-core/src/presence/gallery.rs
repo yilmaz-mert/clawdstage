@@ -49,6 +49,11 @@ impl Gallery {
         }
     }
 
+    /// The next pick is a new picture, whatever the time.
+    pub fn renew(&mut self) {
+        self.shown = None;
+    }
+
     /// The picture for now: a new one when the skin changes or the old one has been up long enough.
     pub fn pick(&mut self, skin: Skin, now: Millis) -> Picture {
         if let Some((shown, picture)) = self.shown
