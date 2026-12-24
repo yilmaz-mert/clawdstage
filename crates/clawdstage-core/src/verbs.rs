@@ -5,6 +5,10 @@ use crate::{event::Millis, random::Random, state::Skin};
 /// Changing them costs one of the few updates Discord allows, so they stay at least this long.
 const KEEP_FOR: Millis = 15_000;
 
+/// The stars that Claude Code turns while it works, and two like them. Without its ✳: that one is an emoji
+/// too, and could come out as a green box.
+const STARS: [&str; 6] = ["✻", "✽", "✶", "✢", "❋", "✺"];
+
 /// How often the words belong to the picture and not to the general list.
 const PHRASES_PERCENT: u64 = 40;
 
@@ -596,6 +600,7 @@ pub struct Verbs {
     phrases: bool,
     random: Random,
     current: String,
+    star: &'static str,
     since: Millis,
     shown: Option<(Skin, &'static str)>,
     skin_since: Millis,
@@ -614,6 +619,7 @@ impl Verbs {
             phrases,
             random: Random::new(seed),
             current: String::new(),
+            star: STARS[0],
             since: 0,
             shown: None,
             skin_since: 0,
@@ -632,8 +638,18 @@ impl Verbs {
             if let Some(next) = self.next(skin, scene, now) {
                 self.current = next;
             }
+            let others: Vec<_> = STARS
+                .into_iter()
+                .filter(|star| *star != self.star)
+                .collect();
+            self.star = self.random.choose(&others).copied().unwrap_or(self.star);
         }
         &self.current
+    }
+
+    /// The star that goes with the words. It only turns with them, for a turn alone would cost an update.
+    pub const fn star(&self) -> &'static str {
+        self.star
     }
 
     /// Never the words that are up already, unless there are no others.
@@ -680,6 +696,21 @@ mod tests {
         let second = verbs.pick(Skin::Coding, SCENE, 115_000).to_owned();
         assert_ne!(second, first);
         assert_ne!(verbs.pick(Skin::Coding, "coding-bricks", 115_001), second);
+    }
+
+    #[test]
+    fn the_star_turns_with_the_words() {
+        let mut verbs = Verbs::new(CustomVerbs::None, 7);
+        let mut stars: Vec<&str> = Vec::new();
+        for n in 1..=60 {
+            verbs.pick(Skin::Coding, SCENE, n * KEEP_FOR);
+            let star = verbs.star();
+            verbs.pick(Skin::Coding, SCENE, n * KEEP_FOR + 1);
+            assert_eq!(verbs.star(), star, "no update for a star alone");
+            assert_ne!(stars.last(), Some(&star));
+            stars.push(star);
+        }
+        assert!(STARS.iter().all(|star| stars.contains(star)));
     }
 
     #[test]

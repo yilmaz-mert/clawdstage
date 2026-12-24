@@ -11,7 +11,10 @@ use crate::{
     verbs::{CustomVerbs, Verbs},
 };
 
-const GLYPH: char = '✻';
+/// As much of a line as Discord shows next to the picture. The letters differ in width, so it is an estimate.
+const LINE: usize = 36;
+
+const BETWEEN: &str = " · ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
@@ -48,21 +51,30 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
     let label = label(view.skin);
     let picture = show.gallery.pick(view.skin, now);
     let details = if settings.show_verb {
-        let words = show.verbs.pick(view.skin, picture.scene(), now);
+        let words = show.verbs.pick(view.skin, picture.scene(), now).to_owned();
+        let star = show.verbs.star();
         if view.skin.is_busy() {
-            format!("{GLYPH} {words}…")
+            format!("{words}… {star}")
         } else {
-            format!("{GLYPH} {words}")
+            format!("{words} {star}")
         }
     } else {
         label.to_owned()
     };
     let agents = view.agents.map(|agents| format!("{agents} agents"));
-    let state = [view.project, view.place, agents]
+    let taken: usize = [&view.project, &agents]
+        .into_iter()
+        .flatten()
+        .map(|part| part.chars().count() + BETWEEN.chars().count())
+        .sum();
+    let place = view
+        .place
+        .map(|place| shorten(&place, LINE.saturating_sub(taken)));
+    let state = [view.project, place, agents]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(BETWEEN);
     Ok(Card {
         skin: view.skin,
         activity: Activity {
@@ -75,6 +87,23 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
         },
         taken_back: 0,
     })
+}
+
+/// Leaves out the first folders until the path fits, but never its last part.
+fn shorten(place: &str, room: usize) -> String {
+    let mut short = place.to_owned();
+    let mut rest = place;
+    while short.chars().count() > room
+        && let Some((_, inner)) = rest.split_once('/')
+    {
+        rest = inner;
+        short = if rest.contains('/') {
+            format!("…/{rest}")
+        } else {
+            rest.to_owned()
+        };
+    }
+    short
 }
 
 fn image(file: &str, text: &str) -> AppResult<Image> {
@@ -116,7 +145,9 @@ mod tests {
         let mut show = Show::new(CustomVerbs::Replace(vec!["Moonwalking".to_owned()]), 1);
         let settings = Settings::default();
         let card = compose(view(Skin::Coding), &settings, &mut show, 1)?;
-        assert_eq!(card.activity.details, "✻ Moonwalking…");
+        // Behind the words, or they would not line up with the name above and the project below.
+        let star = card.activity.details.strip_prefix("Moonwalking… ");
+        assert!(star.is_some_and(|star| star.chars().count() == 1));
         assert_eq!(card.activity.state, "app · src/x.rs · 3 agents");
         assert!(
             card.activity
@@ -124,7 +155,7 @@ mod tests {
                 .is_some_and(|image| format!("{:?}", image.url).contains("/coding-"))
         );
         let waiting = compose(view(Skin::Waiting), &settings, &mut show, 1)?;
-        assert_ne!(waiting.activity.details, "✻ Moonwalking…");
+        assert!(!waiting.activity.details.starts_with("Moonwalking"));
         let plain = compose(
             view(Skin::Coding),
             &Settings {
@@ -135,6 +166,49 @@ mod tests {
             1,
         )?;
         assert_eq!(plain.activity.details, "Editing code");
+        Ok(())
+    }
+
+    /// Discord cuts the end of a long line off, and there stands what matters most.
+    #[test]
+    fn a_long_path_loses_its_first_folders() -> AppResult<()> {
+        let mut show = Show::new(CustomVerbs::None, 1);
+        for (project, place, agents, state) in [
+            (
+                "clawdstage",
+                "crates/clawdstage/icons/clawd.ico",
+                None,
+                "clawdstage · …/icons/clawd.ico",
+            ),
+            (
+                "clawdstage",
+                "crates/clawdstage-core/src/presence/publisher.rs",
+                None,
+                "clawdstage · …/presence/publisher.rs",
+            ),
+            (
+                "clawdstage",
+                "crates/clawdstage/icons/clawd.ico",
+                Some(3),
+                "clawdstage · clawd.ico · 3 agents",
+            ),
+            (
+                "a-project-with-a-very-long-name",
+                "src/lib.rs",
+                None,
+                "a-project-with-a-very-long-name · lib.rs",
+            ),
+            ("app", "src/x.rs", None, "app · src/x.rs"),
+        ] {
+            let view = View {
+                project: Some(project.to_owned()),
+                place: Some(place.to_owned()),
+                agents,
+                ..view(Skin::Coding)
+            };
+            let card = compose(view, &Settings::default(), &mut show, 1)?;
+            assert_eq!(card.activity.state, state);
+        }
         Ok(())
     }
 }

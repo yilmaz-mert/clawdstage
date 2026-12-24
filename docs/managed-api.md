@@ -72,7 +72,7 @@ Cheap enough to ask once a second while somebody is looking.
   "autostart": null,
   "hooksInstalled": true,
   "delivery": "done",
-  "live": { "type": 0, "details": "✻ Combing…", "state": "my-project" },
+  "live": { "type": 0, "details": "Combing… ✻", "state": "my-project" },
   "projects": [{ "path": "C:\\Projects\\my-project", "name": "my-project", "hidden": false }],
   "problems": []
 }
