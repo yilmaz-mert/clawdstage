@@ -7,4 +7,4 @@ pub const DISCORD_CLIENT_ID: &str = "1585705796497440780";
 
 /// Pinned to a tag that is never moved. Discord and the CDN both cache by URL.
 pub const ASSET_BASE_URL: &str =
-    "https://cdn.jsdelivr.net/gh/yilmaz-mert/clawdstage@assets-v0.0.1/assets/v0";
+    "https://cdn.jsdelivr.net/gh/yilmaz-mert/clawdstage@assets-v0.1.0/assets/v1";

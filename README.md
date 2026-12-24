@@ -18,8 +18,8 @@ You need Rust (the version in `rust-toolchain.toml` is picked up automatically) 
 
 ## Not affiliated
 
-ClawdStage is an unofficial project. It is not made, endorsed or sponsored by Anthropic or Discord. "Claude" and "Claude Code" are trademarks of Anthropic and are used here only to say what the program works with. All artwork in this repository is original.
+ClawdStage is an unofficial project. It is not made, endorsed or sponsored by Anthropic or Discord. "Claude" and "Claude Code" are trademarks of Anthropic and are used here only to say what the program works with. The pictures are unofficial fan art, drawn for this project: the character in them, Clawd, is Claude Code's mascot and belongs to Anthropic.
 
 ## Licence
 
-[MIT](LICENSE), code and artwork.
+[MIT](LICENSE) for the code. It does not cover the pictures of Clawd (`assets/` and the drawings in `tools/spritegen`): the character is not ours to license.

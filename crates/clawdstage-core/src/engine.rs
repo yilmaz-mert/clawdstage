@@ -13,11 +13,10 @@ use tokio::{
 use crate::{
     AppResult,
     event::{Millis, StageEvent},
-    presence::{Card, compose, filter},
+    presence::{Card, Show, compose, filter},
     settings::Settings,
     sources::claude::sessions::SessionFiles,
     state::{Scene, Stage},
-    verbs::Verbs,
 };
 
 /// How soon an approved permission shows, and how fine every timeout is.
@@ -34,7 +33,7 @@ pub fn now() -> Millis {
 /// Runs until the events or the cards have no other end any more.
 pub async fn run(
     settings: Settings,
-    mut verbs: Verbs,
+    mut show: Show,
     claude_dir: &Path,
     mut events: mpsc::Receiver<StageEvent>,
     cards: watch::Sender<Option<Card>>,
@@ -42,7 +41,7 @@ pub async fn run(
     let mut stage = Stage::new(Millis::from(settings.report_seconds) * 1_000);
     let mut files = SessionFiles::new(claude_dir);
     let profile = std::env::var("USERPROFILE").ok();
-    let show = |scene: &Scene| filter(scene, &settings, profile.as_deref());
+    let visible = |scene: &Scene| filter(scene, &settings, profile.as_deref());
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -62,9 +61,9 @@ pub async fn run(
         }
         let now = now();
         let card = stage
-            .scene(now, |scene| show(scene).is_some())
-            .and_then(|scene| show(&scene))
-            .map(|view| compose(view, &settings, &mut verbs, now))
+            .scene(now, |scene| visible(scene).is_some())
+            .and_then(|scene| visible(&scene))
+            .map(|view| compose(view, &settings, &mut show, now))
             .transpose()?;
         cards.send_if_modified(|current| {
             let changed = *current != card;
@@ -115,7 +114,7 @@ mod tests {
         let running = tokio::spawn(async move {
             run(
                 settings,
-                Verbs::new(CustomVerbs::None, 1),
+                Show::new(CustomVerbs::None, 1),
                 &claude_dir,
                 events,
                 cards,

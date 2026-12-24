@@ -107,7 +107,7 @@ fn card(
         status_display: display,
         details: format!("details line ({kind:?})"),
         state: format!("state line (display: {display:?})"),
-        large: Some(image("hatching.gif", "large image text")?),
+        large: Some(image("thinking-hatching-plain.gif", "large image text")?),
         small: Some(image("busy.gif", "small image text")?),
         started_at,
     })

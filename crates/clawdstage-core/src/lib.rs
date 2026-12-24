@@ -11,6 +11,7 @@ pub mod event;
 pub mod identity;
 mod paths;
 pub mod presence;
+mod random;
 pub mod server;
 pub mod settings;
 pub mod sources;

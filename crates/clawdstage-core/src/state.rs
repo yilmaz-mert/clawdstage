@@ -31,6 +31,39 @@ pub enum Skin {
     Idle,
 }
 
+impl Skin {
+    #[cfg(test)]
+    pub const ALL: [Self; 8] = [
+        Self::Thinking,
+        Self::Coding,
+        Self::Exploring,
+        Self::Terminal,
+        Self::Swarm,
+        Self::Waiting,
+        Self::Reporting,
+        Self::Idle,
+    ];
+
+    /// How the names of its pictures begin.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Thinking => "thinking",
+            Self::Coding => "coding",
+            Self::Exploring => "exploring",
+            Self::Terminal => "terminal",
+            Self::Swarm => "swarm",
+            Self::Waiting => "waiting",
+            Self::Reporting => "reporting",
+            Self::Idle => "idle",
+        }
+    }
+
+    /// Whether the agent is at work.
+    pub const fn is_busy(self) -> bool {
+        !matches!(self, Self::Waiting | Self::Reporting | Self::Idle)
+    }
+}
+
 /// The shown session, before any privacy rule: never publish this directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scene {

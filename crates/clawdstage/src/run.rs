@@ -6,11 +6,10 @@ use clawdstage_core::{
     AppError, AppResult,
     discord::DiscordClient,
     engine, identity,
-    presence::{Card, publish},
+    presence::{Card, Show, publish},
     server,
     settings::Settings,
     sources::claude::{custom_verbs, install},
-    verbs::Verbs,
 };
 use tokio::{
     signal::windows,
@@ -47,14 +46,14 @@ pub async fn run(dry_run: bool) -> AppResult<()> {
         tracing::warn!("no hooks: run `clawdstage hooks install` once to let ClawdStage add them");
     }
 
-    let verbs = Verbs::new(custom_verbs(&places.claude_dir), engine::now());
+    let choice = Show::new(custom_verbs(&places.claude_dir), engine::now());
     let (report, events) = mpsc::channel(256);
     let (cards, desired) = watch::channel(None);
     let mut serving = pin!(server::serve(listener, token, report));
     let result = tokio::select! {
         // A server that has ended cannot answer while the hooks are taken out.
         result = &mut serving => return if manage_hooks { take_out(places).await.and(result) } else { result },
-        result = engine::run(settings, verbs, &places.claude_dir, events, cards) => result,
+        result = engine::run(settings, choice, &places.claude_dir, events, cards) => result,
         () = show(desired, dry_run) => Ok(()),
         () = stop.wait() => Ok(()),
     };
