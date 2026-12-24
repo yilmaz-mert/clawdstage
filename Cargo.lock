@@ -83,7 +83,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "clawdstage"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clawdstage-core",
  "serde_json",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "clawdstage-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axum",
  "futures-util",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "spritegen"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "gif",
  "thiserror",
