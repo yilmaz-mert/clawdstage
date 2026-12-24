@@ -1,5 +1,7 @@
 //! `clawdstage run`: the whole thing, without a window.
 
+use std::{pin::pin, time::Duration};
+
 use clawdstage_core::{
     AppError, AppResult,
     discord::DiscordClient,
@@ -13,6 +15,7 @@ use clawdstage_core::{
 use tokio::{
     signal::windows,
     sync::{mpsc, watch},
+    time::sleep,
 };
 
 use crate::hooks::{Places, warn_about_obstacles};
@@ -32,13 +35,13 @@ pub async fn run(dry_run: bool) -> AppResult<()> {
         }
         error => error,
     })?;
-    // From here on every way out goes through the end of this function.
     let mut stop = Stop::listen()?;
 
     let manage_hooks = settings.manage_hooks;
     if manage_hooks {
-        install::add(&places.claude_settings, &places.backup, port, &token)?;
         warn_about_obstacles(&places, port)?;
+        // From here on every way out goes through `take_out`.
+        install::add(&places.claude_settings, &places.backup, port, &token)?;
         tracing::info!("hooks are in place");
     } else {
         tracing::warn!("no hooks: run `clawdstage hooks install` once to let ClawdStage add them");
@@ -47,19 +50,48 @@ pub async fn run(dry_run: bool) -> AppResult<()> {
     let verbs = Verbs::new(custom_verbs(&places.claude_dir), engine::now());
     let (report, events) = mpsc::channel(256);
     let (cards, desired) = watch::channel(None);
+    let mut serving = pin!(server::serve(listener, token, report));
     let result = tokio::select! {
-        result = server::serve(listener, token, report) => result,
+        // A server that has ended cannot answer while the hooks are taken out.
+        result = &mut serving => return if manage_hooks { take_out(places).await.and(result) } else { result },
         result = engine::run(settings, verbs, &places.claude_dir, events, cards) => result,
         () = show(desired, dry_run) => Ok(()),
         () = stop.wait() => Ok(()),
     };
 
-    // The card goes by itself: Discord drops it with the connection.
+    // The card goes by itself: Discord drops it with the connection. The hooks are answered until
+    // running sessions have noticed that they are gone.
     if manage_hooks {
-        install::remove(&places.claude_settings)?;
-        tracing::info!("hooks are taken out");
+        let removed = tokio::select! {
+            removed = async {
+                let removed = take_out(places).await;
+                sleep(Duration::from_secs(1)).await;
+                removed
+            } => removed,
+            served = &mut serving => served,
+        };
+        return result.and(removed);
     }
     result
+}
+
+/// Windows leaves a closed console about five seconds, and the file may be busy for a moment.
+async fn take_out(places: Places) -> AppResult<()> {
+    const TRIES: u32 = 10;
+    for n in 1..=TRIES {
+        match install::remove(&places.claude_settings, &places.backup) {
+            Ok(()) => break,
+            Err(error) if n == TRIES => {
+                tracing::error!(
+                    "our hooks are still in the settings; `clawdstage hooks uninstall` removes them"
+                );
+                return Err(error);
+            }
+            Err(_) => sleep(Duration::from_millis(200)).await,
+        }
+    }
+    tracing::info!("hooks are taken out");
+    Ok(())
 }
 
 async fn show(mut desired: watch::Receiver<Option<Card>>, dry_run: bool) {

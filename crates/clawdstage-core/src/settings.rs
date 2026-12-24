@@ -63,9 +63,19 @@ impl Settings {
     /// A missing file means the defaults.
     pub fn load(file: &Path) -> AppResult<Self> {
         match fs::read(file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                AppError::InvalidInput(format!("{} is not valid: {error}", file.display()))
-            }),
+            Ok(bytes) => {
+                let invalid = |why: String| {
+                    AppError::InvalidInput(format!("{} is not valid: {why}", file.display()))
+                };
+                let settings: Self = serde_json::from_slice(without_bom(&bytes))
+                    .map_err(|error| invalid(error.to_string()))?;
+                match settings.stealth.iter().find(|entry| !can_match(entry)) {
+                    Some(entry) => Err(invalid(format!(
+                        "the Stealth entry \"{entry}\" would hide nothing; give a full path or a folder name"
+                    ))),
+                    None => Ok(settings),
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
@@ -90,27 +100,70 @@ impl Settings {
     }
 }
 
+/// Whether a Stealth entry has one of the two forms [`Settings::is_stealth`] understands.
+fn can_match(entry: &str) -> bool {
+    let entry = entry.trim();
+    let parts = paths::parts(entry);
+    let plain = parts
+        .iter()
+        .all(|part| !matches!(*part, "." | ".." | "~") && !part.contains(['*', '?', '%']));
+    let drive = parts.first().is_some_and(|first| {
+        let mut chars = first.chars();
+        matches!(
+            (chars.next(), chars.next(), chars.next()),
+            (Some('a'..='z' | 'A'..='Z'), Some(':'), None)
+        )
+    });
+    let network = entry.starts_with(r"\\") || entry.starts_with("//");
+    let name = parts.len() == 1 && !entry.contains(':');
+    plain && !parts.is_empty() && (drive || network || name)
+}
+
+/// Windows PowerShell and old editors put one at the start; JSON does not know it.
+pub fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
 /// The file is either the old one or the new one, never half of it.
 pub fn write_atomic(file: &Path, bytes: &[u8]) -> AppResult<()> {
-    let folder = file
-        .parent()
-        .ok_or_else(|| AppError::InvalidInput(format!("no folder in {}", file.display())))?;
-    fs::create_dir_all(folder)?;
-    let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let temp = folder.join(name);
-    let written = (|| {
-        let mut out = fs::File::create(&temp)?;
+    Staged::new(file, bytes)?.commit()
+}
+
+/// New contents, safely on disk beside the file they are for. Dropped without [`Staged::commit`],
+/// they are cleaned up and the file stays as it is.
+pub struct Staged<'a> {
+    file: &'a Path,
+    temp: PathBuf,
+}
+
+impl<'a> Staged<'a> {
+    pub fn new(file: &'a Path, bytes: &[u8]) -> AppResult<Self> {
+        let folder = file
+            .parent()
+            .ok_or_else(|| AppError::InvalidInput(format!("no folder in {}", file.display())))?;
+        fs::create_dir_all(folder)?;
+        let mut name = file.file_name().unwrap_or_default().to_owned();
+        name.push(format!(".{}.tmp", std::process::id()));
+        let staged = Self {
+            file,
+            temp: folder.join(name),
+        };
+        let mut out = fs::File::create(&staged.temp)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        drop(out);
-        fs::rename(&temp, file)
-    })();
-    if written.is_err() {
-        // The original is untouched; the leftover is only ours.
-        let _ = fs::remove_file(&temp);
+        Ok(staged)
     }
-    Ok(written?)
+
+    pub fn commit(self) -> AppResult<()> {
+        Ok(fs::rename(&self.temp, self.file)?)
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        // Gone already after a commit.
+        let _ = fs::remove_file(&self.temp);
+    }
 }
 
 #[cfg(test)]
@@ -136,7 +189,13 @@ mod tests {
         };
         settings.save(&file)?;
         assert_eq!(Settings::load(&file)?, settings);
-        for broken in ["", "{", r#"{"stealht":["x"]}"#, r#"{"stealth":"x"}"#] {
+        for broken in [
+            "",
+            "{",
+            r#"{"stealht":["x"]}"#,
+            r#"{"stealth":"x"}"#,
+            r#"{"stealth":["~/x"]}"#,
+        ] {
             fs::write(&file, broken)?;
             assert!(Settings::load(&file).is_err(), "{broken}");
         }
@@ -159,5 +218,34 @@ mod tests {
         assert!(!stealth("client", r"E:\Work\Clients"));
         assert!(stealth(r"E:\", r"E:\Work"));
         assert!(!stealth("  ", r"E:\Work"));
+    }
+
+    #[test]
+    fn entries_that_could_never_match_are_told_apart() {
+        for good in [
+            "app",
+            r"app\",
+            r"E:\Work\App",
+            "e:/work",
+            r"E:\",
+            r"\\server\share\x",
+            "Çok Gizli",
+        ] {
+            assert!(can_match(good), "{good}");
+        }
+        for bad in [
+            "",
+            " ",
+            "clients/acme",
+            "~/x",
+            "~",
+            r"%USERPROFILE%\x",
+            "acme*",
+            r"E:\a\..\b",
+            r".\x",
+            "E:x",
+        ] {
+            assert!(!can_match(bad), "{bad}");
+        }
     }
 }

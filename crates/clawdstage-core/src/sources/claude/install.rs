@@ -7,7 +7,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json, ser::PrettyFormatter};
 
 use super::hook::EVENTS;
-use crate::{AppError, AppResult, settings::write_atomic};
+use crate::{
+    AppError, AppResult,
+    settings::{Staged, without_bom, write_atomic},
+};
 
 /// Marks a hook as ours, whatever its port or token. Never change it: older entries must stay removable.
 pub const HOOK_PATH: &str = "/clawdstage/hook";
@@ -62,15 +65,16 @@ pub fn obstacles(file: &Path, port: u16) -> AppResult<Vec<&'static str>> {
 
 /// Adds our hooks, or brings them up to date. The untouched original is kept as `backup`.
 pub fn add(file: &Path, backup: &Path, port: u16, token: &str) -> AppResult<()> {
-    change(file, Some(backup), |settings| {
+    change(file, backup, |settings| {
         remove_from(settings);
         add_to(settings, port, token)
     })
 }
 
-/// Takes out our hooks and nothing else.
-pub fn remove(file: &Path) -> AppResult<()> {
-    change(file, None, |settings| {
+/// Takes out our hooks and nothing else. If that leads back to the `backup`, the file gets its exact
+/// bytes, layout included.
+pub fn remove(file: &Path, backup: &Path) -> AppResult<()> {
+    change(file, backup, |settings| {
         remove_from(settings);
         Ok(())
     })
@@ -161,6 +165,19 @@ fn remove_from(settings: &mut Value) -> bool {
     any
 }
 
+/// Empty hook lists do nothing, and next to our entries nobody can tell whether they were there before.
+fn without_empty(mut settings: Value) -> Value {
+    if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+        hooks.retain(|_, groups| groups.as_array().is_none_or(|groups| !groups.is_empty()));
+        if hooks.is_empty() {
+            settings
+                .as_object_mut()
+                .and_then(|root| root.shift_remove("hooks"));
+        }
+    }
+    settings
+}
+
 fn read(file: &Path) -> AppResult<Option<String>> {
     match fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
@@ -170,12 +187,13 @@ fn read(file: &Path) -> AppResult<Option<String>> {
 }
 
 fn parse(file: &Path, text: &str) -> AppResult<Value> {
-    let settings: Value = serde_json::from_str(text).map_err(|error| {
-        AppError::InvalidInput(format!(
-            "{} is not valid JSON and was left alone: {error}",
-            file.display()
-        ))
-    })?;
+    let settings: Value =
+        serde_json::from_slice(without_bom(text.as_bytes())).map_err(|error| {
+            AppError::InvalidInput(format!(
+                "{} is not valid JSON and was left alone: {error}",
+                file.display()
+            ))
+        })?;
     if settings.is_object() {
         Ok(settings)
     } else {
@@ -186,13 +204,18 @@ fn parse(file: &Path, text: &str) -> AppResult<Value> {
     }
 }
 
-fn change(
-    file: &Path,
-    backup: Option<&Path>,
-    edit: impl Fn(&mut Value) -> AppResult<()>,
-) -> AppResult<()> {
+fn change(file: &Path, backup: &Path, edit: impl Fn(&mut Value) -> AppResult<()>) -> AppResult<()> {
     // Dotfile managers link this file: write to where it really is, not over the link.
-    let file = &fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
+    let file = &match fs::canonicalize(file) {
+        Ok(real) => real,
+        Err(_) if file.is_symlink() => {
+            return Err(AppError::InvalidInput(format!(
+                "{} links to a file that is not there",
+                file.display()
+            )));
+        }
+        Err(_) => file.to_owned(),
+    };
     // Claude Code writes this file too. If it changed under our hands, start over.
     for _ in 0..5 {
         let before = read(file)?;
@@ -205,14 +228,22 @@ fn change(
         if settings == original {
             return Ok(());
         }
-        if let (Some(backup), Some(text)) = (backup, &before)
+        if let Some(text) = &before
             && !remove_from(&mut original.clone())
         {
             write_atomic(backup, text.as_bytes())?;
         }
-        let after = render(&settings, before.as_deref().unwrap_or("{\n  \n}\n"))?;
+        let saved = read(backup)?.filter(|saved| {
+            parse(backup, saved)
+                .is_ok_and(|saved| without_empty(saved) == without_empty(settings.clone()))
+        });
+        let after = match saved {
+            Some(saved) => saved,
+            None => render(&settings, before.as_deref().unwrap_or("{\n  \n}\n"))?,
+        };
+        let staged = Staged::new(file, after.as_bytes())?;
         if read(file)? == before {
-            return write_atomic(file, after.as_bytes());
+            return staged.commit();
         }
     }
     Err(AppError::InvalidInput(format!(
@@ -233,7 +264,11 @@ fn render(settings: &Value, like: &str) -> AppResult<String> {
         })
         .find(|indent| !indent.is_empty())
         .unwrap_or_else(|| "  ".to_owned());
-    let mut bytes = Vec::new();
+    let mut bytes = if like.starts_with('\u{feff}') {
+        "\u{feff}".into()
+    } else {
+        Vec::new()
+    };
     let formatter = PrettyFormatter::with_indent(indent.as_bytes());
     settings.serialize(&mut serde_json::Serializer::with_formatter(
         &mut bytes, formatter,
@@ -297,52 +332,54 @@ mod tests {
     }
 
     #[test]
-    fn adding_and_removing_leaves_the_file_as_it_was() -> AppResult<()> {
+    fn adding_and_removing_gives_the_same_bytes_back() -> AppResult<()> {
         let layouts = [
             USERS.to_owned(),
             USERS.replace("  ", "\t"),
             USERS.replace('\n', "\r\n"),
             USERS.trim_end().to_owned(),
+            format!("\u{feff}{USERS}"),
+            r#"{"a": [1, 2],
+
+            "hooks": {}, "a": [3]}"#
+                .to_owned(),
         ];
         for text in layouts {
             let files = Files::with(&text)?;
-            files.add(1)?;
-            files.add(1)?;
-            files.add(2)?;
-            let added: Value = serde_json::from_str(&fs::read_to_string(files.settings())?)?;
+            for port in [1, 1, 2] {
+                files.add(port)?;
+            }
+            let hooks = &parse(&files.settings(), &fs::read_to_string(files.settings())?)?["hooks"];
             assert_eq!(
-                added["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-                "rtk hook claude"
-            );
-            assert_eq!(
-                added["hooks"]["PreToolUse"].as_array().map(Vec::len),
-                Some(2)
-            );
-            assert_eq!(
-                added["hooks"]["Interrupt"][0]["hooks"][0]["url"],
+                hooks["Interrupt"][0]["hooks"][0]["url"],
                 "http://127.0.0.1:2/clawdstage/hook"
             );
-            assert_eq!(added["hooks"]["Interrupt"][0]["hooks"][0]["timeout"], 1);
+            assert_eq!(hooks["Interrupt"][0]["hooks"][0]["timeout"], 1);
             assert_eq!(fs::read_to_string(files.backup())?, text);
-            remove(&files.settings())?;
-            // `Stop` was empty before us; an empty list does nothing, so it may go with our entry.
-            let left: Value = serde_json::from_str(&fs::read_to_string(files.settings())?)?;
-            let mut expected: Value = serde_json::from_str(&text)?;
-            if let Some(hooks) = expected["hooks"].as_object_mut() {
-                hooks.shift_remove("Stop");
-            }
-            assert_eq!(left, expected);
+            remove(&files.settings(), &files.backup())?;
+            assert_eq!(fs::read_to_string(files.settings())?, text);
         }
         Ok(())
     }
 
     #[test]
-    fn a_file_without_empty_lists_comes_back_byte_for_byte() -> AppResult<()> {
-        let text = USERS.replace(",\n    \"Stop\": []", "");
-        let files = Files::with(&text)?;
-        files.add(1)?;
-        remove(&files.settings())?;
-        assert_eq!(fs::read_to_string(files.settings())?, text);
+    fn what_changed_meanwhile_is_kept() -> AppResult<()> {
+        for (text, line_end) in [
+            (USERS.to_owned(), "\n"),
+            (USERS.replace('\n', "\r\n"), "\r\n"),
+        ] {
+            let files = Files::with(&text)?;
+            files.add(1)?;
+            let added = fs::read_to_string(files.settings())?;
+            assert!(added.contains("rtk hook claude"));
+            fs::write(files.settings(), added.replace("\"opus\"", "\"haiku\""))?;
+            remove(&files.settings(), &files.backup())?;
+            // Only the empty list goes: once our entry is out, nobody can tell whose it was.
+            let expected = text
+                .replace("\"opus\"", "\"haiku\"")
+                .replace(&format!(",{line_end}    \"Stop\": []"), "");
+            assert_eq!(fs::read_to_string(files.settings())?, expected);
+        }
         Ok(())
     }
 
@@ -363,7 +400,7 @@ mod tests {
         let files = Files {
             folder: tempfile::tempdir()?,
         };
-        remove(&files.settings())?;
+        remove(&files.settings(), &files.backup())?;
         assert!(!files.settings().exists());
         files.add(1)?;
         assert_eq!(status(&files.settings(), 1, "token")?, Hooks::Present);

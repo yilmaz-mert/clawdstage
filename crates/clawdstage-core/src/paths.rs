@@ -7,8 +7,10 @@ pub fn parts(path: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The four Turkish i's count as one letter: hiding a little too much beats missing a folder.
 pub fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    let fold = |text: &str| text.replace(['İ', 'ı'], "i").to_lowercase();
+    fold(a) == fold(b)
 }
 
 /// What is left of `path` below `base`; `None` when it lies elsewhere.
@@ -36,5 +38,6 @@ mod tests {
         assert_eq!(below(r"E:\Work\App", r"E:\Work\Apples\x"), None);
         assert_eq!(below(r"E:\Work\App", r"E:\Work\App\..\Secret\x"), None);
         assert_eq!(below("", r"E:\x"), None);
+        assert!(same("MÜŞTERİ", "müşteri") && same("SIR", "sır"));
     }
 }

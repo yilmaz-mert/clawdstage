@@ -20,6 +20,7 @@ impl StageEvent {
             EventKind::Prompt => "prompt",
             EventKind::ToolStarted { .. } => "tool started",
             EventKind::ToolEnded { .. } => "tool ended",
+            EventKind::ToolsSettled => "tools settled",
             EventKind::PermissionAsked => "permission asked",
             EventKind::AgentStarted => "agent started",
             EventKind::AgentStopped => "agent stopped",
@@ -28,7 +29,7 @@ impl StageEvent {
             EventKind::Interrupted => "interrupted",
             EventKind::Ended => "ended",
             EventKind::Observed { .. } => "observed",
-            EventKind::Eligible(_) => "eligible",
+            EventKind::Described { .. } => "described",
         }
     }
 }
@@ -46,6 +47,8 @@ pub enum EventKind {
     ToolEnded {
         id: String,
     },
+    /// Every tool call of one round is settled, also those that were refused and never ended.
+    ToolsSettled,
     PermissionAsked,
     AgentStarted,
     AgentStopped,
@@ -64,8 +67,11 @@ pub enum EventKind {
         status: Status,
         since: Millis,
     },
-    /// Whether this kind of session belongs on the card at all.
-    Eligible(bool),
+    /// Seen from outside: the event's `cwd` is where the session started. Sessions that are not
+    /// `eligible` never belong on the card.
+    Described {
+        eligible: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

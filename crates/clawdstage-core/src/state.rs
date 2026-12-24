@@ -7,9 +7,13 @@ use crate::event::{EventKind, Millis, StageEvent, Status, ToolKind};
 const SECOND: Millis = 1_000;
 const MINUTE: Millis = 60 * SECOND;
 
-/// A silent session leaves the card. Its own word that it is busy keeps it there, up to `FORGET_AFTER`.
+/// A silent session leaves the card. Its own word that it is busy keeps it there, up to `HIDE_AFTER`.
 const QUIET_AFTER: Millis = 5 * MINUTE;
-const FORGET_AFTER: Millis = 30 * MINUTE;
+const HIDE_AFTER: Millis = 30 * MINUTE;
+/// Long after it is hidden: a session that comes back must still know its project and its start.
+const FORGET_AFTER: Millis = 7 * 24 * 60 * MINUTE;
+/// How long the session file may trail behind the events.
+const FILE_LAG: Millis = 2 * SECOND;
 /// The end of an agent is not always reported.
 const AGENT_FORGET_AFTER: Millis = 10 * MINUTE;
 /// Between two tools the last one stays in the picture, or the card would flicker back to thinking.
@@ -155,6 +159,7 @@ impl Session {
 
     fn quiet(&self, now: Millis) -> bool {
         now.saturating_sub(self.last_event.max(self.said_busy)) >= QUIET_AFTER
+            || now.saturating_sub(self.last_event) >= HIDE_AFTER
     }
 }
 
@@ -178,8 +183,8 @@ impl Stage {
     /// Returns whether this session was seen for the first time.
     pub fn apply(&mut self, event: StageEvent, now: Millis) -> bool {
         use EventKind::{
-            AgentStarted, AgentStopped, Eligible, Ended, Failed, Finished, Interrupted, Observed,
-            PermissionAsked, Prompt, ToolEnded, ToolStarted,
+            AgentStarted, AgentStopped, Described, Ended, Failed, Finished, Interrupted, Observed,
+            PermissionAsked, Prompt, ToolEnded, ToolStarted, ToolsSettled,
         };
 
         let StageEvent {
@@ -208,8 +213,11 @@ impl Stage {
                 observe(session, status, since, now);
                 return is_new;
             }
-            Eligible(eligible) => {
+            Described { eligible } => {
                 session.eligible = eligible;
+                if cwd.is_some() {
+                    session.home = cwd;
+                }
                 return is_new;
             }
             _ => {}
@@ -224,11 +232,12 @@ impl Stage {
         }
 
         session.last_event = now;
+        // An agent may work elsewhere. Until the main conversation has spoken, the project is unknown.
         if agent_id.is_none() && cwd.is_some() {
-            session.cwd = cwd.clone();
-        }
-        if session.home.is_none() {
-            session.home = cwd;
+            if session.home.is_none() {
+                session.home = cwd.clone();
+            }
+            session.cwd = cwd;
         }
         let agent = match agent_id.clone() {
             Some(agent) => session.agents.entry(agent).or_default(),
@@ -261,6 +270,7 @@ impl Stage {
                     agent.last_tool = Some((tool.kind, now));
                 }
             }
+            ToolsSettled => agent.open.clear(),
             PermissionAsked => {
                 agent.waiting_since = Some(now);
                 session.phase = Phase::Working;
@@ -278,7 +288,7 @@ impl Stage {
                 still_running: false,
             } => session.end_turn(Phase::Reporting { since: now }),
             Failed | Interrupted => session.end_turn(Phase::Idle),
-            Ended | Observed { .. } | Eligible(_) => {}
+            Ended | Observed { .. } | Described { .. } => {}
         }
         is_new
     }
@@ -315,9 +325,11 @@ impl Stage {
         self.sessions
             .retain(|_, session| now.saturating_sub(session.last_event) < FORGET_AFTER);
         for session in self.sessions.values_mut() {
-            session
-                .agents
-                .retain(|_, agent| now.saturating_sub(agent.last_seen) < AGENT_FORGET_AFTER);
+            session.agents.retain(|_, agent| {
+                !agent.open.is_empty()
+                    || agent.waiting_since.is_some()
+                    || now.saturating_sub(agent.last_seen) < AGENT_FORGET_AFTER
+            });
             if let Phase::Reporting { since } = session.phase
                 && now.saturating_sub(since) >= self.report_for
             {
@@ -338,25 +350,30 @@ const fn rank(skin: Skin) -> u8 {
 }
 
 /// Events say more than the session's own status and come sooner, so the status only fills gaps: it
-/// counts when it is newer than what it would change.
+/// counts when it is newer than the last event, or when the file has had time to catch up and still
+/// says the same.
 fn observe(session: &mut Session, status: Status, since: Millis, now: Millis) {
+    let caught_up = |since: Millis| now >= since + FILE_LAG;
     match status {
         Status::Busy => {
             session.said_busy = now;
             // The one sign that a permission was given: no event tells.
             for agent in std::iter::once(&mut session.main).chain(session.agents.values_mut()) {
-                if agent.waiting_since.is_some_and(|asked| since > asked) {
+                if agent
+                    .waiting_since
+                    .is_some_and(|asked| since > asked || caught_up(asked))
+                {
                     agent.waiting_since = None;
                 }
             }
         }
-        Status::Waiting if session.phase == Phase::Working && since > session.last_event => {
+        Status::Waiting
+            if session.phase == Phase::Working
+                && (since > session.last_event || caught_up(session.last_event)) =>
+        {
             session.main.waiting_since.get_or_insert(since);
         }
-        // Two seconds of grace: the turn's last events may still be under way.
-        Status::Idle
-            if session.phase == Phase::Working && since > session.last_event + 2 * SECOND =>
-        {
+        Status::Idle if session.phase == Phase::Working && caught_up(session.last_event) => {
             session.end_turn(Phase::Idle);
         }
         Status::Waiting | Status::Idle => {}
@@ -440,8 +457,12 @@ mod tests {
         );
         assert_eq!(play.skin(29_000), Some(Skin::Idle));
         assert_eq!(play.skin(9_000 + QUIET_AFTER), None);
-        play.at(400_000, "a", None, tool("2", ToolKind::Terminal)).at(400_001, "a", None, end("2"));
-        assert_eq!(play.at(400_002, "a", None, Prompt).skin(400_002), Some(Skin::Thinking));
+        play.at(400_000, "a", None, tool("2", ToolKind::Terminal))
+            .at(400_001, "a", None, end("2"));
+        assert_eq!(
+            play.at(400_002, "a", None, Prompt).skin(400_002),
+            Some(Skin::Thinking)
+        );
     }
 
     #[test]
@@ -644,7 +665,7 @@ mod tests {
         );
         assert_eq!(play.skin(QUIET_AFTER + 1), Some(Skin::Thinking));
         play.at(
-            FORGET_AFTER - 1,
+            HIDE_AFTER - 1,
             "a",
             None,
             Observed {
@@ -652,7 +673,7 @@ mod tests {
                 since: T,
             },
         );
-        assert_eq!(play.skin(FORGET_AFTER), None);
+        assert_eq!(play.skin(HIDE_AFTER), None);
     }
 
     #[test]
@@ -674,7 +695,7 @@ mod tests {
         play.at(0, "secret", None, Prompt)
             .at(1, "a", None, Prompt)
             .at(2, "script", None, Prompt);
-        play.at(3, "script", None, Eligible(false));
+        play.at(3, "script", None, Described { eligible: false });
         let scene = play
             .0
             .scene(T + 4, |scene| scene.home.as_deref() != Some(r"E:\secret"));
@@ -717,5 +738,120 @@ mod tests {
         moved.kind = end("1");
         play.at(60_001, "a", None, Ended).0.apply(moved, T + 60_002);
         assert_eq!(play.skin(60_002), None);
+    }
+
+    /// A Stealth project must not come back under another name.
+    #[test]
+    fn a_long_break_does_not_change_the_project() {
+        let mut play = Play::new();
+        play.at(0, "a", None, Prompt);
+        assert_eq!(play.skin(HIDE_AFTER + MINUTE), None);
+        let back = StageEvent {
+            session: "a".to_owned(),
+            agent: None,
+            cwd: Some(r"E:\a\sub".to_owned()),
+            kind: Prompt,
+        };
+        play.0.apply(back, T + HIDE_AFTER + MINUTE);
+        let scene = play.0.scene(T + HIDE_AFTER + MINUTE, |_| true);
+        assert_eq!(
+            scene.map(|scene| (scene.home, scene.started_at)),
+            Some((Some(r"E:\a".to_owned()), T))
+        );
+    }
+
+    #[test]
+    fn the_session_file_knows_the_project_better() {
+        let mut play = Play::new();
+        let event = |agent: Option<&str>, cwd: &str, kind| StageEvent {
+            session: "a".to_owned(),
+            agent: agent.map(str::to_owned),
+            cwd: Some(cwd.to_owned()),
+            kind,
+        };
+        play.0
+            .apply(event(Some("x"), r"E:\worktree", AgentStarted), T);
+        assert_eq!(play.home(1), None, "an agent's folder is not the project");
+        play.0.apply(event(None, r"E:\app\sub", Prompt), T + 2);
+        play.0
+            .apply(event(None, r"E:\app", Described { eligible: true }), T + 3);
+        assert_eq!(play.home(4).as_deref(), Some(r"E:\app"));
+    }
+
+    #[test]
+    fn a_refused_tool_does_not_stay_open() {
+        let mut play = Play::new();
+        play.at(0, "a", None, tool("1", ToolKind::Terminal));
+        assert_eq!(
+            play.at(1, "a", None, ToolsSettled).skin(2),
+            Some(Skin::Thinking)
+        );
+    }
+
+    #[test]
+    fn another_tool_ending_does_not_answer_the_question() {
+        let mut play = Play::new();
+        play.at(0, "a", None, tool("1", ToolKind::Explore))
+            .at(1, "a", None, tool("2", ToolKind::Terminal))
+            .at(2, "a", None, PermissionAsked)
+            .at(1_500, "a", None, end("1"));
+        let waiting = Observed {
+            status: Status::Waiting,
+            since: T + 200,
+        };
+        assert_eq!(
+            play.at(3_600, "a", None, waiting).skin(3_600),
+            Some(Skin::Waiting)
+        );
+        let busy = Observed {
+            status: Status::Busy,
+            since: T + 9_000,
+        };
+        assert_eq!(
+            play.at(9_100, "a", None, busy).skin(9_100),
+            Some(Skin::Terminal)
+        );
+    }
+
+    #[test]
+    fn an_old_status_counts_once_the_file_had_time() {
+        let mut play = Play::new();
+        // Another hook allowed it at once: the file never said "waiting".
+        play.at(0, "a", None, tool("1", ToolKind::Terminal))
+            .at(1, "a", None, PermissionAsked);
+        let busy = || Observed {
+            status: Status::Busy,
+            since: T - 5_000,
+        };
+        assert_eq!(
+            play.at(1_000, "a", None, busy()).skin(1_000),
+            Some(Skin::Waiting)
+        );
+        assert_eq!(
+            play.at(2_100, "a", None, busy()).skin(2_100),
+            Some(Skin::Terminal)
+        );
+        // The end of the turn was lost.
+        let idle = || Observed {
+            status: Status::Idle,
+            since: T + 3_000,
+        };
+        play.at(3_000, "a", None, end("1"));
+        assert_eq!(
+            play.at(3_100, "a", None, idle()).skin(3_100),
+            Some(Skin::Terminal)
+        );
+        assert_eq!(
+            play.at(5_100, "a", None, idle()).skin(5_100),
+            Some(Skin::Idle)
+        );
+    }
+
+    #[test]
+    fn an_agent_with_a_long_command_stays() {
+        let mut play = Play::new();
+        play.at(0, "a", Some("x"), tool("1", ToolKind::Terminal));
+        play.at(AGENT_FORGET_AFTER + 1, "a", None, Prompt);
+        assert_eq!(play.skin(AGENT_FORGET_AFTER + 2), Some(Skin::Swarm));
     }
 }

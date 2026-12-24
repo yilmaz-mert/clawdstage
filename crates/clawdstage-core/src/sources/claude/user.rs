@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 
 use serde_json::Value;
 
-use crate::{AppError, AppResult, verbs::CustomVerbs};
+use crate::{AppError, AppResult, settings::without_bom, verbs::CustomVerbs};
 
 pub fn config_dir() -> AppResult<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
@@ -20,7 +20,7 @@ pub fn config_dir() -> AppResult<PathBuf> {
 pub fn custom_verbs(claude_dir: &std::path::Path) -> CustomVerbs {
     fs::read(claude_dir.join("settings.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(without_bom(&bytes)).ok())
         .map(|settings| parse(&settings["spinnerVerbs"]))
         .unwrap_or_default()
 }

@@ -17,7 +17,10 @@ use axum::{
     routing::post,
 };
 use futures_util::TryStreamExt;
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc::{self, error::TrySendError},
+};
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::{
@@ -70,7 +73,8 @@ async fn report(State(desk): State<Arc<Desk>>, request: Request) -> StatusCode {
                 agent = event.agent.is_some(),
                 "event"
             );
-            if desk.events.try_send(event).is_err() {
+            // Closed only while shutting down.
+            if let Err(TrySendError::Full(_)) = desk.events.try_send(event) {
                 tracing::warn!("an event was dropped: too many at once");
             }
         }

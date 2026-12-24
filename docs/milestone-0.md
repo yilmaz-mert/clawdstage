@@ -38,6 +38,9 @@ Run in throwaway folders with project-level hooks; the user's own settings were 
 | Esc while writing or while a tool runs | `Interrupt` (`reason: stop`). No `PostToolUse`, no `Stop` | `idle` |
 | Subagent in the background | `PreToolUse` Agent, `SubagentStart`, `PostToolUse` Agent, `Stop` **with a running `subagent` in `background_tasks`**, the agent's own tools with `agent_id`, `SubagentStop`, a `UserPromptSubmit` nobody typed, `Stop` with an empty list | `busy` throughout |
 | Window closed | `SessionEnd` (`reason: other`) | file removed |
+| Tool refused by a deny rule | `PreToolUse`, then only `PostToolBatch` | `busy` |
+| `cd` in a command | `cwd` moves in every later event | `cwd` stays where the session started |
+| Permission asked by a subagent | `PermissionRequest` with `agent_id` | `waiting`, then `busy` |
 
 Also seen: a `SubagentStop` with an unknown `agent_id` and an empty `agent_type` after many turns. The session file carries `entrypoint`: `cli`, `claude-vscode` or `sdk-cli` (headless).
 
@@ -49,3 +52,7 @@ Also seen: a `SubagentStop` with an unknown `agent_id` and an empty `agent_type`
 - `SubagentStop` for an agent that never started is ignored.
 - Headless sessions are recognised by `entrypoint` and left out of the card.
 - The hook server keeps connections open between requests.
+
+## Idle memory
+
+Release build (`run --dry-run`, no Discord connection, no hook traffic): 0.9 MB private bytes, 7.4 MB working set, 0.13 s of CPU time after 10 minutes.

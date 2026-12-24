@@ -16,7 +16,7 @@ use crate::{
     presence::{Card, compose, filter},
     settings::Settings,
     sources::claude::sessions::SessionFiles,
-    state::Stage,
+    state::{Scene, Stage},
     verbs::Verbs,
 };
 
@@ -41,6 +41,8 @@ pub async fn run(
 ) -> AppResult<()> {
     let mut stage = Stage::new(Millis::from(settings.report_seconds) * 1_000);
     let mut files = SessionFiles::new(claude_dir);
+    let profile = std::env::var("USERPROFILE").ok();
+    let show = |scene: &Scene| filter(scene, &settings, profile.as_deref());
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -60,8 +62,8 @@ pub async fn run(
         }
         let now = now();
         let card = stage
-            .scene(now, |scene| filter(scene, &settings).is_some())
-            .and_then(|scene| filter(&scene, &settings))
+            .scene(now, |scene| show(scene).is_some())
+            .and_then(|scene| show(&scene))
             .map(|view| compose(view, &settings, &mut verbs, now))
             .transpose()?;
         cards.send_if_modified(|current| {

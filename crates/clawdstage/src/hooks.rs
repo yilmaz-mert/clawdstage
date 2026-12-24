@@ -72,7 +72,7 @@ pub fn run(args: &[String]) -> AppResult<()> {
         }
         ["uninstall"] => {
             // First the hooks: they must go even if our own settings cannot be read.
-            install::remove(&places.claude_settings)?;
+            install::remove(&places.claude_settings, &places.backup)?;
             let mut settings = Settings::load(&places.settings)?;
             settings.manage_hooks = false;
             settings.save(&places.settings)?;

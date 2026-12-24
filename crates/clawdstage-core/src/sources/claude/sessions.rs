@@ -22,6 +22,9 @@ const SHOWN_ENTRYPOINTS: [&str; 2] = ["cli", "claude-vscode"];
 #[serde(rename_all = "camelCase")]
 struct Content {
     session_id: String,
+    /// Where it started; a later `cd` does not change it.
+    #[serde(default)]
+    cwd: Option<String>,
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
@@ -91,45 +94,67 @@ impl SessionFiles {
             }
         }
 
-        let mut events = Vec::new();
+        // A file being replaced may be missing for a moment: only twice in a row is gone.
+        let mut gone = Vec::new();
         self.known.retain(|name, known| {
             let present = seen.contains(name);
-            // A file being replaced may be missing for a moment: only twice in a row is gone.
-            let gone = !present && known.missed;
+            let keep = present || !known.missed;
             known.missed = !present;
+            if !keep && let Some(content) = known.content.take() {
+                gone.push(content.session_id);
+            }
+            keep
+        });
+
+        // One session can be open twice, or have left a file behind: the latest word counts.
+        let mut speakers: BTreeMap<&str, (&Known, &Content)> = BTreeMap::new();
+        for known in self.known.values() {
             if let Some(content) = &known.content {
-                let mut say = |kind| {
-                    events.push(StageEvent {
-                        session: content.session_id.clone(),
-                        agent: None,
-                        cwd: None,
-                        kind,
-                    });
-                };
-                if gone {
-                    say(EventKind::Ended);
-                } else if present {
-                    if let Some(entrypoint) = &content.entrypoint {
-                        say(EventKind::Eligible(
-                            SHOWN_ENTRYPOINTS.contains(&entrypoint.as_str()),
-                        ));
-                    }
-                    let status = match content.status.as_deref() {
-                        Some("busy") => Some(Status::Busy),
-                        Some("waiting") => Some(Status::Waiting),
-                        Some("idle") => Some(Status::Idle),
-                        _ => None,
-                    };
-                    if let Some(status) = status {
-                        say(EventKind::Observed {
-                            status,
-                            since: known.modified,
-                        });
-                    }
+                let speaker = speakers
+                    .entry(&content.session_id)
+                    .or_insert((known, content));
+                if known.modified > speaker.0.modified {
+                    *speaker = (known, content);
                 }
             }
-            !gone
-        });
+        }
+        let event = |session: &str, cwd: Option<&String>, kind| StageEvent {
+            session: session.to_owned(),
+            agent: None,
+            cwd: cwd.cloned(),
+            kind,
+        };
+        let mut events: Vec<StageEvent> = gone
+            .iter()
+            .filter(|session| !speakers.contains_key(session.as_str()))
+            .map(|session| event(session, None, EventKind::Ended))
+            .collect();
+        for (session, (known, content)) in speakers {
+            if known.missed {
+                continue;
+            }
+            let entrypoint = content.entrypoint.as_deref();
+            let eligible = entrypoint.is_none_or(|name| SHOWN_ENTRYPOINTS.contains(&name));
+            events.push(event(
+                session,
+                content.cwd.as_ref(),
+                EventKind::Described { eligible },
+            ));
+            let status = match content.status.as_deref() {
+                Some("busy") => Status::Busy,
+                Some("waiting") => Status::Waiting,
+                Some("idle") => Status::Idle,
+                _ => continue,
+            };
+            events.push(event(
+                session,
+                None,
+                EventKind::Observed {
+                    status,
+                    since: known.modified,
+                },
+            ));
+        }
         events
     }
 }
@@ -158,7 +183,7 @@ mod tests {
         let said = kinds(&mut files);
         assert!(matches!(
             said.as_slice(),
-            [EventKind::Eligible(true), EventKind::Observed { status: Status::Waiting, since }] if *since > 0
+            [EventKind::Described { eligible: true }, EventKind::Observed { status: Status::Waiting, since }] if *since > 0
         ));
         assert_eq!(
             kinds(&mut files),
@@ -185,8 +210,45 @@ mod tests {
         fs::write(sessions.join("3.json"), r#"{"pid":3}"#)?;
         assert_eq!(
             kinds(&mut SessionFiles::new(folder.path())),
-            [EventKind::Eligible(false)]
+            [EventKind::Described { eligible: false }]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_open_twice_ends_with_its_last_file() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let sessions = folder.path().join("sessions");
+        fs::create_dir(&sessions)?;
+        let mut files = SessionFiles::new(folder.path());
+        fs::write(
+            sessions.join("1.json"),
+            r#"{"sessionId":"s","status":"busy"}"#,
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(
+            sessions.join("2.json"),
+            r#"{"sessionId":"s","status":"idle","cwd":"E:\\app"}"#,
+        )?;
+        let events = files.poll();
+        assert_eq!(events.len(), 2, "one voice only");
+        assert_eq!(
+            events.first().and_then(|event| event.cwd.as_deref()),
+            Some(r"E:\app")
+        );
+        assert!(matches!(
+            events.get(1).map(|event| &event.kind),
+            Some(EventKind::Observed {
+                status: Status::Idle,
+                ..
+            })
+        ));
+        fs::remove_file(sessions.join("1.json"))?;
+        assert!(!kinds(&mut files).contains(&EventKind::Ended));
+        assert!(!kinds(&mut files).contains(&EventKind::Ended));
+        fs::remove_file(sessions.join("2.json"))?;
+        files.poll();
+        assert_eq!(kinds(&mut files), [EventKind::Ended]);
         Ok(())
     }
 }

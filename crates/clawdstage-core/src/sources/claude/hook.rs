@@ -14,11 +14,12 @@ use crate::{
 };
 
 /// The hooks we ask for.
-pub const EVENTS: [&str; 11] = [
+pub const EVENTS: [&str; 12] = [
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
+    "PostToolBatch",
     "PermissionRequest",
     "SubagentStart",
     "SubagentStop",
@@ -115,6 +116,7 @@ pub fn parse(body: impl Read) -> AppResult<Option<StageEvent>> {
                 .and_then(|input| input.file_path.0.or(input.notebook_path.0)),
         },
         "PostToolUse" | "PostToolUseFailure" => EventKind::ToolEnded { id: tool_id },
+        "PostToolBatch" => EventKind::ToolsSettled,
         "PermissionRequest" => EventKind::PermissionAsked,
         "SubagentStart" => EventKind::AgentStarted,
         "SubagentStop" => EventKind::AgentStopped,

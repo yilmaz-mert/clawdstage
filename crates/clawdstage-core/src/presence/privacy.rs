@@ -19,8 +19,9 @@ pub struct View {
     pub started_at: Option<Millis>,
 }
 
-/// `None` when nothing about this session may be shown.
-pub fn filter(scene: &Scene, settings: &Settings) -> Option<View> {
+/// `None` when nothing about this session may be shown. `profile` is the user's home folder: its name
+/// is usually theirs, so it is never shown as a project.
+pub fn filter(scene: &Scene, settings: &Settings, profile: Option<&str>) -> Option<View> {
     // Without a folder there is nothing to hold against the Stealth list.
     let home = scene.home.as_deref()?;
     if [Some(home), scene.cwd.as_deref(), scene.file.as_deref()]
@@ -32,14 +33,22 @@ pub fn filter(scene: &Scene, settings: &Settings) -> Option<View> {
     }
     Some(View {
         skin: scene.skin,
-        project: settings
-            .show_project
-            .then(|| paths::parts(home).last().map(|name| (*name).to_owned()))
-            .flatten(),
+        project: project(home, profile).filter(|_| settings.show_project),
         place: place(scene, home, settings),
         agents: (settings.show_agents && scene.agents > 1).then_some(scene.agents),
         started_at: settings.show_timer.then_some(scene.started_at),
     })
+}
+
+fn project(home: &str, profile: Option<&str>) -> Option<String> {
+    let is_profile = profile
+        .and_then(|profile| paths::below(profile, home))
+        .is_some_and(|rest| rest.is_empty());
+    match paths::parts(home).as_slice() {
+        // A whole drive is no project either.
+        [_, .., name] if !is_profile => Some((*name).to_owned()),
+        _ => None,
+    }
 }
 
 /// Only from inside the project: other paths say things about the PC.
@@ -71,6 +80,10 @@ fn place(scene: &Scene, home: &str, settings: &Settings) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn shown(scene: &Scene, settings: &Settings) -> Option<View> {
+        filter(scene, settings, Some(r"C:\Users\Me"))
+    }
+
     fn scene(cwd: &str, file: Option<&str>) -> Scene {
         Scene {
             skin: Skin::Coding,
@@ -92,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_defaults_name_the_project_only() {
-        let view = filter(
+        let view = shown(
             &scene(r"E:\Work\App\src", Some(r"E:\Work\App\src\main.rs")),
             &Settings::default(),
         );
@@ -123,13 +136,13 @@ mod tests {
             agents: None,
             started_at: None,
         };
-        assert_eq!(filter(&scene, &off), Some(expected));
+        assert_eq!(shown(&scene, &off), Some(expected));
     }
 
     #[test]
     fn folder_and_file_are_separate_choices() {
         let place = |settings: &Settings, cwd: &str, file: Option<&str>| {
-            filter(&scene(cwd, file), settings).and_then(|view| view.place)
+            shown(&scene(cwd, file), settings).and_then(|view| view.place)
         };
         let file = Some(r"e:\work\app\core\src\main.rs");
         assert_eq!(
@@ -178,9 +191,9 @@ mod tests {
             ..all()
         };
         let scene = scene(r"E:\Work\App\sub", Some(r"D:\Client\x.rs"));
-        assert!(filter(&scene, &stealth("other")).is_some());
+        assert!(shown(&scene, &stealth("other")).is_some());
         for entry in ["app", r"E:\Work", r"E:\Work\App\sub", "client"] {
-            assert_eq!(filter(&scene, &stealth(entry)), None, "{entry}");
+            assert_eq!(shown(&scene, &stealth(entry)), None, "{entry}");
         }
     }
 
@@ -190,6 +203,26 @@ mod tests {
             home: None,
             ..scene(r"E:\x", None)
         };
-        assert_eq!(filter(&unknown, &Settings::default()), None);
+        assert_eq!(shown(&unknown, &Settings::default()), None);
+    }
+
+    #[test]
+    fn the_account_name_is_not_a_project() {
+        for (home, project) in [
+            (r"c:\users\me\", None),
+            (r"C:\", None),
+            (r"C:\Users\Me\app", Some("app")),
+        ] {
+            let scene = Scene {
+                home: Some(home.to_owned()),
+                ..scene(home, None)
+            };
+            let view = shown(&scene, &Settings::default());
+            assert_eq!(
+                view.map(|view| view.project),
+                Some(project.map(str::to_owned)),
+                "{home}"
+            );
+        }
     }
 }

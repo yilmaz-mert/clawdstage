@@ -44,13 +44,22 @@ pub struct DiscordClient<S> {
 impl DiscordClient<NamedPipeClient> {
     /// Connects to the first Discord client that answers (stable, PTB and Canary share the names).
     pub async fn connect(client_id: &str) -> AppResult<Self> {
+        let mut last = AppError::DiscordNotFound;
         for n in 0..10 {
-            match ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{n}")) {
-                Ok(pipe) => return Self::handshake(pipe, client_id).await,
-                Err(error) => tracing::trace!(n, %error, "no Discord on this pipe"),
+            let pipe = match ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{n}")) {
+                Ok(pipe) => pipe,
+                Err(error) => {
+                    tracing::trace!(n, %error, "no Discord on this pipe");
+                    continue;
+                }
+            };
+            match Self::handshake(pipe, client_id).await {
+                Ok(client) => return Ok(client),
+                // Someone else's pipe, or a client that is stuck: the next may be fine.
+                Err(error) => last = error,
             }
         }
-        Err(AppError::DiscordNotFound)
+        Err(last)
     }
 }
 
