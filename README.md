@@ -2,10 +2,28 @@
 
 Shows what your coding agent is doing as an animated Discord Rich Presence card. Native Rust, Windows only.
 
-**Status: early development.** Nothing here is ready to install yet.
+<table>
+  <tr>
+    <td align="center"><img src="assets/v1/thinking-hatching-wizard.gif" width="150" alt="Clawd: thinking"><br>Thinking</td>
+    <td align="center"><img src="assets/v1/coding-laptop-headphones.gif" width="150" alt="Clawd: editing code"><br>Editing code</td>
+    <td align="center"><img src="assets/v1/exploring-magnifier-detective.gif" width="150" alt="Clawd: exploring files"><br>Exploring files</td>
+    <td align="center"><img src="assets/v1/terminal-rocket-astronaut.gif" width="150" alt="Clawd: running a command"><br>Running a command</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/v1/swarm-herding-cowboy.gif" width="150" alt="Clawd: several agents at work"><br>Several agents at work</td>
+    <td align="center"><img src="assets/v1/waiting-question-cat.gif" width="150" alt="Clawd: waiting for you"><br>Waiting for you</td>
+    <td align="center"><img src="assets/v1/reporting-disco-sunglasses.gif" width="150" alt="Clawd: done"><br>Done</td>
+    <td align="center"><img src="assets/v1/idle-beach-sunglasses.gif" width="150" alt="Clawd: taking a break"><br>Taking a break</td>
+  </tr>
+</table>
 
-- Planned sources: Claude Code in VS Code and in the terminal, version 2.1.335 or later.
-- Prompts, commands and file contents are never stored or published. Folder and file names are off by default.
+Clawd has 41 scenes and a wardrobe, 155 pictures in all. One is picked at random whenever the activity changes, with words to match: `✻ Consulting the duck…`, `✻ Knitting functions…`.
+
+**Status: early development.** It runs from source; there is no installer yet.
+
+- Works with Claude Code in VS Code and in the terminal, version 2.1.335 or later.
+- The card shows the project's folder name. Subfolder and file names are off by default.
+- Prompts, commands and file contents are never stored or published.
 
 ## Build
 
@@ -15,6 +33,16 @@ You need Rust (the version in `rust-toolchain.toml` is picked up automatically) 
 ./scripts/cargo.ps1 test --workspace
 ./scripts/cargo.ps1 run '--' probe --help
 ```
+
+## Run
+
+```powershell
+./scripts/cargo.ps1 build --release
+./target/release/clawdstage.exe hooks install   # once: allow it to add its hooks
+./target/release/clawdstage.exe run             # until Ctrl+C
+```
+
+While it runs, its hooks are in Claude Code's `settings.json`. They are taken out when it ends, and `hooks uninstall` removes them for good.
 
 ## Not affiliated
 
