@@ -8,8 +8,9 @@ Measured on 2026-12-24 with Windows 11, Claude Code CLI 2.1.328 and the Discord 
 |---|---|
 | Does Discord accept external GIF addresses in both image slots? | Yes, for all six combinations of type and `status_display_type` |
 | Does jsDelivr serve the tagged files unchanged? | Yes: `image/gif`, identical bytes |
-| Do both images move (profile popout, full profile, Active Now, phone)? | **open**: needs a person watching |
-| Playing or Watching as the default? | **open** |
+| Do both images move? | Yes, both, seen on the desktop client. Phone: not checked |
+| Playing or Watching as the default? | Playing, chosen by eye. Watching stays available as a setting, because Playing can hide a real game |
+| How many text lines does the Playing card show? | Two (`details`, `state`). The large image's text did not appear as a third line |
 | Does the member list show `state` or `details` instead of the name? | **open** |
 | Does the timer disappear with `--no-timer`? | **open** |
 

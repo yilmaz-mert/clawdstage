@@ -66,7 +66,7 @@ impl ImageUrl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub url: ImageUrl,
-    /// Not only a hover text: Discord shows the large image's as a third line of the card.
+    /// Hover text. As public as the rest of the card.
     pub text: String,
 }
 
