@@ -238,7 +238,11 @@ impl Stage {
         agent.waiting_since = None;
 
         match kind {
-            Prompt => session.phase = Phase::Working,
+            Prompt => {
+                // A new thought: the last turn's tool has nothing to do with it.
+                agent.last_tool = None;
+                session.phase = Phase::Working;
+            }
             ToolStarted { id, tool, file } => {
                 if file.is_some() {
                     agent.file = file;
@@ -436,6 +440,8 @@ mod tests {
         );
         assert_eq!(play.skin(29_000), Some(Skin::Idle));
         assert_eq!(play.skin(9_000 + QUIET_AFTER), None);
+        play.at(400_000, "a", None, tool("2", ToolKind::Terminal)).at(400_001, "a", None, end("2"));
+        assert_eq!(play.at(400_002, "a", None, Prompt).skin(400_002), Some(Skin::Thinking));
     }
 
     #[test]
