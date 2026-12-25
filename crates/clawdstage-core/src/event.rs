@@ -68,9 +68,11 @@ pub enum EventKind {
         since: Millis,
     },
     /// Seen from outside: the event's `cwd` is where the session started. Sessions that are not
-    /// `eligible` never belong on the card.
+    /// `eligible` never belong on the card. `running`: its process was found, so the session is open,
+    /// however long it has been silent.
     Described {
         eligible: bool,
+        running: bool,
     },
 }
 

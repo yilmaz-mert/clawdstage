@@ -120,10 +120,11 @@ Every field is optional. A request that is refused with 400 changes nothing.
   | `showFolder`, `showFile` | boolean | `false` |
   | `activityType` | `"playing"`, `"watching"` | `"playing"` |
   | `reportSeconds` | whole number | `20` |
+  | `hideIdleMinutes` | whole number: how long an idle card stays; `0` is until Claude Code closes | `0` |
   | `language` | `"en"`, `"tr"`, `null` for the browser's | `null` |
   | `discordClientId` | 17 to 20 digits, `null` or `""` for ClawdStage's own | `null` |
 
-  `language` and `discordClientId` are left out of `GET /api/state` while they are `null`. `port`, `manageHooks` and `stealth` are not changed here.
+  `language` and `discordClientId` are left out of `GET /api/state` while they are `null`, `hideIdleMinutes` while it is `0`. v0.0.3 and earlier do not know `hideIdleMinutes`: once it is saved with another value, they do not start. `port`, `manageHooks` and `stealth` are not changed here.
 - `hide`: a full path hides everything below it, a bare name every folder called so. `unhide` takes an entry exactly as it stands in `settings.stealth`.
 
 ### `POST /api/hooks`

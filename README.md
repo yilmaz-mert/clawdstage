@@ -23,6 +23,7 @@ Clawd has 41 scenes and a wardrobe, 155 pictures in all. One is picked at random
 
 - Needs the Discord app for Windows, open on the same computer. Discord in the browser is not enough.
 - Works with Claude Code in VS Code and in the terminal, version 2.1.335 or later.
+- The card comes with your first message and stays as long as Claude Code is open, also while it does nothing. The settings can hide an idle card after 5 or 30 minutes.
 - The card shows the project's folder name. Subfolder and file names are off by default.
 - Prompts, commands and file contents are never stored or published.
 

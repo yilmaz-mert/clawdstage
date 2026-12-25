@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::{
     sync::{mpsc, watch},
-    time::{MissedTickBehavior, interval},
+    time::{Instant, sleep_until},
 };
 
 use crate::{
@@ -14,9 +14,6 @@ use crate::{
     settings::Settings,
     state::{Scene, Stage},
 };
-
-/// How soon an approved permission shows, and how fine every timeout is.
-const TICK: Duration = Duration::from_secs(1);
 
 pub fn now() -> Millis {
     SystemTime::now()
@@ -29,8 +26,9 @@ pub fn now() -> Millis {
 /// Runs until one of the channels has no other end any more. While paused there is no card, but what
 /// happens is still followed.
 ///
-/// `look` asks the agents' own files what the events leave out. Without a session there is nothing to ask
-/// and no clock to watch: the task sleeps until the next event.
+/// `look` asks the agents' own files what the events leave out, first at the start: a session may be open
+/// already. Without a session there is nothing to ask and no clock to watch: the task sleeps until the next
+/// event.
 pub async fn run(
     mut settings: watch::Receiver<Settings>,
     mut show: Show,
@@ -44,9 +42,7 @@ pub async fn run(
     let mut choices = settings.borrow_and_update().clone();
     let mut taken_back = 0_u32;
     let profile = std::env::var("USERPROFILE").ok();
-    let mut tick = interval(TICK);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut is_empty = true;
+    let mut next_look = Some(Instant::now());
     loop {
         let is_time = tokio::select! {
             event = events.recv() => match event {
@@ -54,9 +50,10 @@ pub async fn run(
                 Some(event) => stage.apply(event, now()),
                 None => return Ok(()),
             },
-            _ = tick.tick(), if !is_empty => true,
+            () = async { sleep_until(next_look.unwrap_or_else(Instant::now)).await }, if next_look.is_some() => true,
             changed = settings.changed() => match changed {
-                Ok(()) => false,
+                // It may bring back a session that nobody has looked at for hours.
+                Ok(()) => next_look.is_none(),
                 Err(_) => return Ok(()),
             },
             changed = paused.changed() => match changed {
@@ -78,6 +75,8 @@ pub async fn run(
         choices = latest;
         let visible = |scene: &Scene| filter(scene, &choices, profile.as_deref());
         stage.set_report_for(Millis::from(choices.report_seconds) * 1_000);
+        let idle = Millis::from(choices.hide_idle_minutes) * 60_000;
+        stage.set_hide_idle_after((idle > 0).then_some(idle));
         let hidden = *paused.borrow_and_update();
         let card = stage
             .scene(now, |scene| visible(scene).is_some())
@@ -94,7 +93,13 @@ pub async fn run(
             changed
         });
         // By the same clock as the card: one that was still shown gets another look.
-        is_empty = stage.is_empty(now);
+        next_look = stage.next_look(now).map(|wait| {
+            let next = Instant::now() + Duration::from_millis(wait);
+            // Events do not put it off, however many there are.
+            next_look
+                .filter(|planned| !is_time && *planned < next)
+                .unwrap_or(next)
+        });
         let homes = stage.homes();
         projects.send_if_modified(|known| {
             let changed = known.as_slice() != homes;
@@ -150,7 +155,7 @@ mod tests {
         let (pause, paused) = watch::channel(false);
         let (choose, settings) = watch::channel(settings);
         let (projects, known) = watch::channel(Vec::new());
-        let mut files = SessionFiles::new(folder.path());
+        let mut files = SessionFiles::new(folder.path(), |_, _| Some(true));
         let running = tokio::spawn(async move {
             run(
                 settings,
@@ -254,6 +259,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(seconds)).await;
             looks.swap(0, Relaxed)
         };
+        assert_eq!(after(60).await, 1, "a session may be open already");
         assert_eq!(after(60).await, 0, "nothing has happened yet");
 
         let tell = async |kind| {
@@ -275,11 +281,14 @@ mod tests {
         over.store(true, Relaxed);
         after(2).await;
         assert!(card.borrow_and_update().is_none());
+        assert!(after(60).await <= 5, "another may take its place");
         assert_eq!(after(60).await, 0, "the last one has gone");
 
         over.store(false, Relaxed);
         tell(EventKind::Prompt).await?;
         assert!(after(10).await >= 9, "and it starts again");
+        tell(EventKind::Interrupted).await?;
+        assert!(after(60).await <= 8, "less often while it does nothing");
         Ok(())
     }
 }

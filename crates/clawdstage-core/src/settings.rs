@@ -30,7 +30,7 @@ pub enum Language {
 }
 
 /// Every name in the file that means something to this version.
-const KNOWN: [&str; 13] = [
+const KNOWN: [&str; 14] = [
     "showProject",
     "showFolder",
     "showFile",
@@ -44,9 +44,10 @@ const KNOWN: [&str; 13] = [
     "manageHooks",
     "language",
     "discordClientId",
+    "hideIdleMinutes",
 ];
 
-/// Those that publish more when they are missing.
+/// Those that publish more about the work when they are missing.
 const PRIVACY: [&str; 5] = [
     "stealth",
     "showProject",
@@ -82,6 +83,10 @@ pub struct Settings {
         deserialize_with = "text_or_none"
     )]
     pub discord_client_id: Option<String>,
+    /// How long a session that does nothing stays on the card; 0 is until it ends. Left out of the file
+    /// then: versions up to 0.0.3 do not start with a name they do not know.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hide_idle_minutes: u32,
     /// What a later version has written, for [`Settings::save`] to put back. Skipped here, so that it does
     /// not get into the answers of the API. The values are never logged.
     #[serde(skip)]
@@ -121,6 +126,11 @@ fn distance(from: &str, to: &str) -> usize {
     row[to.len()]
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+const fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
 fn text_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
     let text = Option::<String>::deserialize(value)?.unwrap_or_default();
     let text = text.trim();
@@ -150,6 +160,7 @@ impl Default for Settings {
             manage_hooks: false,
             language: None,
             discord_client_id: None,
+            hide_idle_minutes: 0,
             unknown: Map::new(),
         }
     }
@@ -513,6 +524,7 @@ mod tests {
             manage_hooks: true,
             language: Some(Language::En),
             discord_client_id: Some(String::new()),
+            hide_idle_minutes: 1,
             unknown: Map::new(),
         })?;
         let names: Vec<&String> = all.as_object().into_iter().flat_map(Map::keys).collect();
@@ -714,6 +726,25 @@ mod tests {
                 r#"{{"discordClientId":{none}}}"#
             ))?)?;
             assert_eq!(settings, Settings::default());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_idle_card_stays_unless_the_user_says_how_long() -> AppResult<()> {
+        let with = |json: &str| Settings::default().with(serde_json::from_str(json)?);
+        assert_eq!(Settings::default().hide_idle_minutes, 0);
+        let chosen = with(r#"{"hideIdleMinutes":30}"#)?;
+        assert_eq!(serde_json::to_value(&chosen)?["hideIdleMinutes"], 30);
+        let back = chosen.with(serde_json::from_str(r#"{"hideIdleMinutes":0}"#)?)?;
+        assert_eq!(back, Settings::default());
+        // An older version could not start with it.
+        assert_eq!(serde_json::to_value(&back)?.get("hideIdleMinutes"), None);
+        for bad in ["-1", "null", "\"5\"", "1.5"] {
+            assert!(
+                with(&format!(r#"{{"hideIdleMinutes":{bad}}}"#)).is_err(),
+                "{bad}"
+            );
         }
         Ok(())
     }

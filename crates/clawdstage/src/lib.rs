@@ -3,4 +3,5 @@
 pub mod autostart;
 pub mod hooks;
 pub mod probe;
+mod process;
 pub mod run;

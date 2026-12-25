@@ -8,11 +8,19 @@ use crate::paths;
 const SECOND: Millis = 1_000;
 const MINUTE: Millis = 60 * SECOND;
 
-/// A silent session leaves the card. Its own word that it is busy keeps it there, up to `HIDE_AFTER`.
+/// A session stays until it ends, but only where its process was found. Any other leaves the card when it
+/// is silent. Its own word that it is busy keeps it there, up to `HIDE_AFTER`.
 const QUIET_AFTER: Millis = 5 * MINUTE;
 const HIDE_AFTER: Millis = 30 * MINUTE;
 /// Long after it is hidden: a session that comes back must still know its project and its start.
 const FORGET_AFTER: Millis = 7 * 24 * 60 * MINUTE;
+/// How often to look at a session that does nothing. Its next turn is heard at once.
+const REST_LOOK: Millis = 10 * SECOND;
+/// Another session may take the place of one that has ended, without an event: `/clear` does that.
+const LOOKS_AFTER_END: u8 = 5;
+/// The file and the process of a session that has ended can outlive it for so long. Shorter than the looks
+/// after an end.
+const LINGERS: Millis = 3 * SECOND;
 /// How long the session file may trail behind the events.
 const FILE_LAG: Millis = 2 * SECOND;
 /// The end of an agent is not always reported.
@@ -118,7 +126,10 @@ impl Agent {
 struct Session {
     started_at: Millis,
     last_event: Millis,
-    said_busy: Millis,
+    /// When it last said that its turn goes on, or for one that was found, when it came to rest.
+    said_working: Millis,
+    /// Its process was found.
+    running: bool,
     home: Option<String>,
     cwd: Option<String>,
     phase: Phase,
@@ -132,13 +143,23 @@ impl Session {
         Self {
             started_at: now,
             last_event: now,
-            said_busy: 0,
+            said_working: 0,
+            running: false,
             home: None,
             cwd: None,
             phase: Phase::Working,
             eligible: true,
             main: Agent::default(),
             agents: BTreeMap::new(),
+        }
+    }
+
+    /// One that was not heard, but seen. Nobody knows since when.
+    fn found(now: Millis) -> Self {
+        Self {
+            last_event: 0,
+            phase: Phase::Idle,
+            ..Self::new(now)
         }
     }
 
@@ -161,6 +182,7 @@ impl Session {
     fn skin(&self, now: Millis) -> Skin {
         match self.phase {
             Phase::Idle => Skin::Idle,
+            Phase::Working if self.running && self.silent_for(now) >= QUIET_AFTER => Skin::Idle,
             Phase::Reporting { .. } => Skin::Reporting,
             Phase::Working if self.everyone().any(|agent| agent.waiting_since.is_some()) => {
                 Skin::Waiting
@@ -190,9 +212,18 @@ impl Session {
         }
     }
 
-    fn quiet(&self, now: Millis) -> bool {
-        now.saturating_sub(self.last_event.max(self.said_busy)) >= QUIET_AFTER
-            || now.saturating_sub(self.last_event) >= HIDE_AFTER
+    fn silent_for(&self, now: Millis) -> Millis {
+        now.saturating_sub(self.last_event.max(self.said_working))
+    }
+
+    fn quiet(&self, now: Millis, hide_idle_after: Option<Millis>) -> bool {
+        // A script may run for days, and never comes on the card.
+        let surely_open = self.running && self.eligible;
+        let gone = !surely_open
+            && (self.silent_for(now) >= QUIET_AFTER
+                || now.saturating_sub(self.last_event) >= HIDE_AFTER);
+        gone || (hide_idle_after.is_some_and(|after| self.silent_for(now) >= after)
+            && self.skin(now) == Skin::Idle)
     }
 }
 
@@ -201,7 +232,11 @@ pub struct Stage {
     sessions: BTreeMap<String, Session>,
     shown: Option<String>,
     report_for: Millis,
+    hide_idle_after: Option<Millis>,
     homes: Vec<String>,
+    /// When, for those that may linger.
+    ended: BTreeMap<String, Millis>,
+    looks_left: u8,
 }
 
 impl Stage {
@@ -211,7 +246,10 @@ impl Stage {
             sessions: BTreeMap::new(),
             shown: None,
             report_for,
+            hide_idle_after: None,
             homes: Vec::new(),
+            ended: BTreeMap::new(),
+            looks_left: 0,
         }
     }
 
@@ -229,17 +267,33 @@ impl Stage {
             kind,
         } = event;
         if kind == Ended {
-            self.sessions.remove(&id);
+            if self.sessions.remove(&id).is_some() {
+                self.looks_left = LOOKS_AFTER_END;
+            }
+            self.ended.insert(id, now);
             return false;
         }
-        // Only signs of work open a session: a straggler after the end must not bring it back.
+        // Only signs of work open a session, or the sight of one: a straggler after the end must not bring
+        // it back.
         let opens = matches!(
             kind,
             Prompt | ToolStarted { .. } | PermissionAsked | AgentStarted
         );
         let is_new = !self.sessions.contains_key(&id);
         if is_new && !opens {
-            return false;
+            let open = kind
+                == Described {
+                    eligible: true,
+                    running: true,
+                };
+            let lingers = |ended: &Millis| now.saturating_sub(*ended) < LINGERS;
+            if !open || self.ended.get(&id).is_some_and(lingers) {
+                return false;
+            }
+            self.sessions.insert(id.clone(), Session::found(now));
+        }
+        if opens {
+            self.ended.remove(&id);
         }
         let session = self.sessions.entry(id).or_insert_with(|| Session::new(now));
 
@@ -248,8 +302,9 @@ impl Stage {
                 observe(session, status, since, now);
                 return is_new;
             }
-            Described { eligible } => {
+            Described { eligible, running } => {
                 session.eligible = eligible;
+                session.running = running;
                 if cwd.is_some() {
                     session.home = cwd;
                 }
@@ -328,42 +383,70 @@ impl Stage {
         is_new
     }
 
-    /// The scene to show now. A session stays on the card until it has nothing to show; only then does
-    /// the most pressing other one take over. `allowed` is asked about every candidate.
+    /// The scene to show now. A session stays on the card until it has nothing to show, or its question has
+    /// been left alone for a while; only then does the most pressing other one take over. `allowed` is asked about every candidate.
     pub fn scene(&mut self, now: Millis, allowed: impl Fn(&Scene) -> bool) -> Option<Scene> {
         self.expire(now);
-        let candidates: BTreeMap<&String, (Scene, Millis)> = self
+        let candidates: BTreeMap<&String, (Scene, u8, Millis)> = self
             .sessions
             .iter()
-            .filter(|(_, session)| session.eligible && !session.quiet(now))
-            .map(|(id, session)| (id, (session.scene(now), session.last_event)))
-            .filter(|(_, (scene, _))| allowed(scene))
+            .filter(|(_, session)| session.eligible && !session.quiet(now, self.hide_idle_after))
+            .map(|(id, session)| {
+                let scene = session.scene(now);
+                let left_alone = scene.skin == Skin::Waiting
+                    && now.saturating_sub(session.last_event) >= QUIET_AFTER;
+                let rank = if left_alone {
+                    LEFT_ALONE
+                } else {
+                    rank(scene.skin)
+                };
+                (id, (scene, rank, session.last_event))
+            })
+            .filter(|(_, (scene, ..))| allowed(scene))
             .collect();
         let current = self
             .shown
             .as_ref()
             .and_then(|id| candidates.get_key_value(id));
         let chosen = current
-            .filter(|(_, (scene, _))| scene.skin != Skin::Idle)
+            .filter(|(_, (_, pressing, _))| *pressing < LEFT_ALONE)
             .or_else(|| {
                 candidates
                     .iter()
-                    .min_by_key(|(_, (scene, seen))| (rank(scene.skin), Reverse(*seen)))
+                    .min_by_key(|(_, (_, pressing, seen))| (*pressing, Reverse(*seen)))
             })
-            .map(|(id, (scene, _))| ((*id).clone(), scene.clone()));
+            .map(|(id, (scene, ..))| ((*id).clone(), scene.clone()));
         let (id, scene) = chosen.unzip();
         self.shown = id;
         scene
     }
 
-    /// Whether nothing can come of another look at the clock or the session files: whoever is left has
-    /// gone from the card, and will be heard when he goes on.
-    pub fn is_empty(&self, now: Millis) -> bool {
-        self.sessions.values().all(|session| {
-            session.quiet(now)
-                && (session.phase != Phase::Working
-                    || now.saturating_sub(session.last_event) >= HIDE_AFTER)
-        })
+    /// How long a session may do nothing before it leaves the card. `None`: until it ends.
+    pub const fn set_hide_idle_after(&mut self, after: Option<Millis>) {
+        self.hide_idle_after = after;
+    }
+
+    /// How long until another look at the clock and the session files is worth it. `None`: nothing can come
+    /// of one. Whoever is left has gone from the card, and will be heard when he goes on. To be asked after
+    /// every look.
+    pub fn next_look(&mut self, now: Millis) -> Option<Millis> {
+        let ending = (self.looks_left > 0).then_some(SECOND);
+        self.looks_left = self.looks_left.saturating_sub(1);
+        self.sessions
+            .values()
+            .filter_map(|session| {
+                let working = session.phase == Phase::Working;
+                if session.quiet(now, self.hide_idle_after) {
+                    (working && now.saturating_sub(session.last_event) < HIDE_AFTER)
+                        .then_some(SECOND)
+                } else if session.phase == Phase::Idle {
+                    Some(REST_LOOK)
+                } else {
+                    Some(SECOND)
+                }
+            })
+            .chain(ending)
+            .min()
     }
 
     pub const fn set_report_for(&mut self, report_for: Millis) {
@@ -387,8 +470,12 @@ impl Stage {
     }
 
     fn expire(&mut self, now: Millis) {
-        self.sessions
-            .retain(|_, session| now.saturating_sub(session.last_event) < FORGET_AFTER);
+        self.ended
+            .retain(|_, ended| now.saturating_sub(*ended) < LINGERS);
+        self.sessions.retain(|_, session| {
+            (session.running && session.eligible)
+                || now.saturating_sub(session.last_event) < FORGET_AFTER
+        });
         for session in self.sessions.values_mut() {
             session.agents.retain(|_, agent| {
                 !agent.open.is_empty()
@@ -404,13 +491,16 @@ impl Stage {
     }
 }
 
+/// Of a question nobody has answered for a while: work elsewhere says more, a break does not.
+const LEFT_ALONE: u8 = 3;
+
 /// Lower is more pressing.
 const fn rank(skin: Skin) -> u8 {
     match skin {
         Skin::Waiting => 0,
         Skin::Thinking | Skin::Coding | Skin::Exploring | Skin::Terminal | Skin::Swarm => 1,
         Skin::Reporting => 2,
-        Skin::Idle => 3,
+        Skin::Idle => 4,
     }
 }
 
@@ -419,9 +509,19 @@ const fn rank(skin: Skin) -> u8 {
 /// says the same.
 fn observe(session: &mut Session, status: Status, since: Millis, now: Millis) {
     let caught_up = |since: Millis| now >= since + FILE_LAG;
+    if session.last_event == 0 && status != Status::Idle {
+        // Found in the middle of a turn.
+        session.phase = Phase::Working;
+    }
+    if session.last_event == 0 && status == Status::Idle {
+        // Found at rest, since then.
+        session.said_working = session.said_working.max(since);
+    }
+    if status == Status::Busy || (status == Status::Waiting && session.phase == Phase::Working) {
+        session.said_working = now;
+    }
     match status {
         Status::Busy => {
-            session.said_busy = now;
             // The one sign that a permission was given: no event tells.
             for agent in std::iter::once(&mut session.main).chain(session.agents.values_mut()) {
                 if agent
@@ -742,24 +842,215 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_is_empty_when_no_session_can_come_back_unheard() {
+    fn nobody_looks_when_no_session_can_come_back_unheard() {
         let mut play = Play::new();
-        assert!(play.0.is_empty(T));
+        assert_eq!(play.0.next_look(T), None);
         // At rest, but on the card until it has been quiet for long enough.
         play.at(0, "a", None, Prompt).at(1, "a", None, Interrupted);
-        assert!(!play.0.is_empty(T + QUIET_AFTER));
+        assert_eq!(play.0.next_look(T + QUIET_AFTER), Some(REST_LOOK));
         assert_eq!(play.skin(QUIET_AFTER + 1), None);
-        assert!(play.0.is_empty(T + QUIET_AFTER + 1));
+        assert_eq!(play.0.next_look(T + QUIET_AFTER + 1), None);
         // In the middle of a turn only the session file tells that a question was answered.
         play.at(QUIET_AFTER + 2, "a", None, PermissionAsked);
         let silent = 2 * QUIET_AFTER + 2;
         assert_eq!(play.skin(silent), None);
-        assert!(!play.0.is_empty(T + silent));
-        assert!(play.0.is_empty(T + QUIET_AFTER + 2 + HIDE_AFTER));
+        assert_eq!(play.0.next_look(T + silent), Some(SECOND));
+        assert_eq!(play.0.next_look(T + QUIET_AFTER + 2 + HIDE_AFTER), None);
         play.at(silent, "a", None, Prompt);
-        assert!(!play.0.is_empty(T + silent));
+        assert_eq!(play.0.next_look(T + silent), Some(SECOND));
+        // Another session may take its place.
         play.at(silent + 1, "a", None, Ended);
-        assert!(play.0.is_empty(T + silent + 1));
+        for _ in 0..LOOKS_AFTER_END {
+            assert_eq!(play.0.next_look(T + silent + 1), Some(SECOND));
+        }
+        assert_eq!(play.0.next_look(T + silent + 1), None);
+    }
+
+    #[test]
+    fn an_open_session_at_rest_is_looked_at_now_and_then() {
+        let mut play = Play::new();
+        play.at(0, "a", None, Prompt).at(1, "a", None, found(true));
+        assert_eq!(play.0.next_look(T + 1), Some(SECOND));
+        play.at(2, "a", None, Interrupted);
+        assert_eq!(play.0.next_look(T + 9 * HOURS), Some(REST_LOOK));
+        // Hidden, it is heard when it goes on.
+        play.0.set_hide_idle_after(Some(5 * MINUTE));
+        assert_eq!(play.0.next_look(T + 9 * HOURS), None);
+        play.0.set_hide_idle_after(None);
+        play.at(3, "a", None, Ended);
+        play.at(4, "script", None, Prompt).at(
+            5,
+            "script",
+            None,
+            Described {
+                eligible: false,
+                running: true,
+            },
+        );
+        play.at(6, "script", None, Interrupted);
+        for _ in 0..LOOKS_AFTER_END {
+            play.0.next_look(T);
+        }
+        assert_eq!(play.0.next_look(T + HOURS), None, "it is never shown");
+    }
+
+    fn found(running: bool) -> EventKind {
+        Described {
+            eligible: true,
+            running,
+        }
+    }
+    fn says(status: Status, since: Millis) -> EventKind {
+        Observed {
+            status,
+            since: T + since,
+        }
+    }
+    const HOURS: Millis = 60 * MINUTE;
+
+    #[test]
+    fn an_open_session_stays_on_the_card_until_it_ends() {
+        let mut play = Play::new();
+        play.at(0, "a", None, Prompt)
+            .at(1, "a", None, found(true))
+            .at(
+                2,
+                "a",
+                None,
+                Finished {
+                    still_running: false,
+                },
+            );
+        assert_eq!(play.skin(9 * HOURS), Some(Skin::Idle));
+        assert_eq!(play.skin(200 * HOURS), Some(Skin::Idle), "a week and more");
+        play.at(200 * HOURS, "a", None, Ended);
+        assert_eq!(play.skin(200 * HOURS), None);
+    }
+
+    #[test]
+    fn a_question_waits_as_long_as_the_user_does() {
+        let mut play = Play::new();
+        play.at(0, "a", None, tool("1", ToolKind::Terminal))
+            .at(1, "a", None, PermissionAsked)
+            .at(2, "a", None, found(true))
+            .at(HOURS, "a", None, says(Status::Waiting, 1));
+        assert_eq!(play.skin(HOURS + 1), Some(Skin::Waiting));
+        play.at(2 * HOURS, "a", None, says(Status::Busy, 2 * HOURS));
+        assert_eq!(play.skin(2 * HOURS), Some(Skin::Terminal), "a long build");
+        play.at(4 * HOURS, "a", None, says(Status::Busy, 2 * HOURS));
+        assert_eq!(play.skin(4 * HOURS), Some(Skin::Terminal));
+    }
+
+    /// The layout of the file is not documented: its status may be missing one day.
+    #[test]
+    fn an_open_session_that_says_nothing_is_not_taken_to_be_at_work() {
+        let mut play = Play::new();
+        play.at(0, "a", None, Prompt).at(1, "a", None, found(true));
+        assert_eq!(play.skin(QUIET_AFTER - 1), Some(Skin::Thinking));
+        assert_eq!(play.skin(QUIET_AFTER), Some(Skin::Idle));
+        play.at(HOURS, "a", None, end("1"));
+        assert_eq!(play.skin(HOURS), Some(Skin::Thinking));
+    }
+
+    #[test]
+    fn an_idle_card_can_be_hidden_after_a_while() {
+        let mut play = Play::new();
+        play.0.set_hide_idle_after(Some(30 * MINUTE));
+        play.at(0, "a", None, Prompt).at(0, "a", None, found(true));
+        play.at(2 * HOURS, "a", None, says(Status::Busy, 0));
+        assert_eq!(play.skin(2 * HOURS), Some(Skin::Thinking), "not idle");
+        play.at(
+            2 * HOURS,
+            "a",
+            None,
+            Finished {
+                still_running: false,
+            },
+        );
+        let rest = 2 * HOURS + 30 * MINUTE;
+        assert_eq!(play.skin(rest - 1), Some(Skin::Idle));
+        assert_eq!(play.skin(rest), None);
+        play.0.set_hide_idle_after(None);
+        assert_eq!(
+            play.skin(rest),
+            Some(Skin::Idle),
+            "the choice counts at once"
+        );
+        play.0.set_hide_idle_after(Some(5 * MINUTE));
+        play.at(rest + 1, "a", None, Prompt);
+        assert_eq!(play.skin(rest + 1), Some(Skin::Thinking));
+    }
+
+    /// After `/clear`, or when ClawdStage starts later than Claude Code: no event tells of it.
+    #[test]
+    fn a_session_found_open_is_shown_as_what_it_says() {
+        let mut play = Play::new();
+        play.at(
+            0,
+            "script",
+            None,
+            Described {
+                eligible: false,
+                running: true,
+            },
+        );
+        play.at(0, "unsure", None, found(false));
+        assert_eq!(play.skin(1), None);
+        play.at(5, "a", None, found(true))
+            .at(5, "a", None, says(Status::Idle, 0));
+        assert_eq!(play.skin(5), Some(Skin::Idle));
+        assert_eq!(play.home(5).as_deref(), Some(r"E:\a"));
+        // One that has been at work since is more interesting.
+        play.at(6, "b", None, Prompt).at(7, "b", None, Interrupted);
+        play.at(8, "c", None, found(true));
+        assert_eq!(play.home(9).as_deref(), Some(r"E:\b"));
+        play.at(10, "d", None, found(true))
+            .at(10, "d", None, says(Status::Busy, 9));
+        assert_eq!(play.skin(10), Some(Skin::Thinking));
+        assert_eq!(play.home(10).as_deref(), Some(r"E:\d"));
+        // Its file tells for how long it has been idle.
+        play.0.set_hide_idle_after(Some(5 * MINUTE));
+        play.at(11, "b", None, Ended).at(11, "d", None, Ended);
+        play.at(11, "c", None, Ended);
+        assert_eq!(play.skin(5 * MINUTE - 1), Some(Skin::Idle));
+        assert_eq!(play.skin(5 * MINUTE), None);
+    }
+
+    #[test]
+    fn an_old_question_makes_room_for_work_elsewhere() {
+        let mut play = Play::new();
+        play.at(0, "a", None, PermissionAsked)
+            .at(0, "a", None, found(true))
+            .at(1, "b", None, Prompt)
+            .at(1, "b", None, found(true));
+        assert_eq!(play.home(2).as_deref(), Some(r"E:\a"));
+        play.at(QUIET_AFTER, "a", None, says(Status::Waiting, 0))
+            .at(QUIET_AFTER, "b", None, says(Status::Busy, 0));
+        assert_eq!(play.home(QUIET_AFTER).as_deref(), Some(r"E:\b"));
+        play.at(QUIET_AFTER + 1, "b", None, Interrupted);
+        assert_eq!(play.skin(QUIET_AFTER + 1), Some(Skin::Waiting));
+    }
+
+    /// Its file and its process are still there for a moment.
+    #[test]
+    fn a_session_that_has_ended_is_not_found_again() {
+        let mut play = Play::new();
+        play.at(0, "a", None, Prompt).at(1, "a", None, Ended);
+        play.at(2, "a", None, found(true));
+        assert_eq!(play.skin(2), None);
+        // But it can be open in a second window, or be gone back to.
+        play.at(LINGERS, "a", None, found(true));
+        assert_eq!(play.skin(LINGERS), None);
+        play.at(LINGERS + 1, "a", None, found(true));
+        assert_eq!(play.skin(LINGERS + 1), Some(Skin::Idle));
+        play.at(LINGERS + 2, "a", None, Ended);
+        // One nobody knew lingers as well.
+        play.at(LINGERS + 2, "b", None, Ended)
+            .at(LINGERS + 3, "b", None, found(true));
+        assert_eq!(play.skin(LINGERS + 3), None);
+        play.at(LINGERS + 4, "a", None, Prompt)
+            .at(LINGERS + 5, "a", None, found(true));
+        assert_eq!(play.skin(HOURS), Some(Skin::Idle));
     }
 
     #[test]
@@ -781,7 +1072,15 @@ mod tests {
         play.at(0, "secret", None, Prompt)
             .at(1, "a", None, Prompt)
             .at(2, "script", None, Prompt);
-        play.at(3, "script", None, Described { eligible: false });
+        play.at(
+            3,
+            "script",
+            None,
+            Described {
+                eligible: false,
+                running: true,
+            },
+        );
         let scene = play
             .0
             .scene(T + 4, |scene| scene.home.as_deref() != Some(r"E:\secret"));
@@ -859,8 +1158,17 @@ mod tests {
             .apply(event(Some("x"), r"E:\worktree", AgentStarted), T);
         assert_eq!(play.home(1), None, "an agent's folder is not the project");
         play.0.apply(event(None, r"E:\app\sub", Prompt), T + 2);
-        play.0
-            .apply(event(None, r"E:\app", Described { eligible: true }), T + 3);
+        play.0.apply(
+            event(
+                None,
+                r"E:\app",
+                Described {
+                    eligible: true,
+                    running: false,
+                },
+            ),
+            T + 3,
+        );
         assert_eq!(play.home(4).as_deref(), Some(r"E:\app"));
     }
 

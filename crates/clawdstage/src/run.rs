@@ -21,6 +21,7 @@ use tokio::{
 use crate::{
     autostart,
     hooks::{self, Keeper, Places, obstacles},
+    process,
 };
 
 /// What differs between the icon by the clock, the terminal and another program in charge.
@@ -113,7 +114,7 @@ pub async fn run(
         );
     }
     // From here on every way out goes through `take_out`.
-    let mut files = SessionFiles::new(&claude_dir);
+    let mut files = SessionFiles::new(&claude_dir, process::runs);
     let mut serving = pin!(server::serve(listener, token, report));
     let result = match outside.page.as_ref().map(|page| announce(page, port)) {
         Some(Err(error)) => Err(error),

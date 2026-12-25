@@ -100,6 +100,7 @@ function speak(name) {
   for (const element of document.querySelectorAll("[data-text]")) text(element, t(element.dataset.text));
   for (const element of document.querySelectorAll("[data-label]")) element.ariaLabel = t(element.dataset.label);
   for (const option of document.querySelectorAll("[data-number] option")) text(option, duration(Number(option.value)));
+  for (const option of $("idle").options) if (option.value !== "0") text(option, duration(60 * option.value));
   $("app").placeholder = t("appPlaceholder");
   // The lists have texts of their own.
   drawn = {};
@@ -156,6 +157,11 @@ function draw() {
       input.value = value;
     }
   }
+  const idle = settings.hideIdleMinutes ?? 0;
+  if (![...$("idle").options].some((option) => option.value === String(idle))) {
+    $("idle").add(new Option(duration(60 * idle), idle));
+  }
+  $("idle").value = idle;
   $("autostart-row").hidden = state.autostart === null;
   $("autostart").checked = state.autostart;
   $("language").value = settings.language ?? "";
@@ -262,6 +268,7 @@ $("another").addEventListener("click", () => {
 $("pause").addEventListener("click", () => change({ paused: !state.paused }));
 $("autostart").addEventListener("change", (event) => change({ autostart: event.target.checked }));
 $("language").addEventListener("change", (event) => change({ settings: { language: event.target.value || null } }));
+$("idle").addEventListener("change", (event) => change({ settings: { hideIdleMinutes: Number(event.target.value) } }));
 $("app").addEventListener("change", (event) => change({ settings: { discordClientId: event.target.value.trim() || null } }));
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();
