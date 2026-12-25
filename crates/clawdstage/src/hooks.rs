@@ -78,6 +78,8 @@ pub struct Keeper {
 #[derive(Default)]
 struct Inside {
     in_place: bool,
+    /// How often the consent was taken back: asking Claude Code for its version takes a while.
+    withdrawals: u32,
     /// ClawdStage is on its way out: who comes with hooks now is too late.
     closed: bool,
 }
@@ -106,23 +108,30 @@ impl Keeper {
         self.add(&mut self.inside())
     }
 
-    /// The user agrees, or takes it back.
+    /// The user agrees, or takes it back. The latter counts at once, even if it cannot be saved or the hooks
+    /// cannot be removed now. Then it is an error, and [`Self::take_out`] tries the hooks again.
     pub fn set(&self, on: bool) -> AppResult<()> {
-        if on {
-            check_version()?;
+        if !on {
+            let mut inside = self.inside();
+            inside.withdrawals = inside.withdrawals.wrapping_add(1);
+            let noted = self.store.withdraw_consent();
+            return noted.and(self.remove(&mut inside));
         }
+        let withdrawals = self.inside().withdrawals;
+        check_version()?;
         let mut inside = self.inside();
-        let before = inside.in_place;
-        if on {
-            self.add(&mut inside)?;
-        } else {
-            self.remove(&mut inside)?;
+        if inside.withdrawals != withdrawals {
+            return Err(AppError::InvalidInput(
+                "the consent was taken back in the meantime".to_owned(),
+            ));
         }
+        let before = inside.in_place;
+        self.add(&mut inside)?;
         let noted = self.store.change(|settings| {
-            settings.manage_hooks = on;
+            settings.manage_hooks = true;
             Ok(())
         });
-        if noted.is_err() && on && !before {
+        if noted.is_err() && !before {
             // Without a note of the consent there is none.
             self.remove(&mut inside)?;
         }
@@ -227,6 +236,13 @@ pub fn run(args: &[&str]) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// Without consent there must be no hooks, but an earlier run may have left some. No reason not to go on.
+pub fn clear(places: &Places) {
+    if let Err(error) = install::remove(&places.claude_settings, &places.backup) {
+        tracing::warn!("hooks of an earlier run may be left: {error}");
+    }
 }
 
 /// Notes the user's consent, if Claude Code is new enough.

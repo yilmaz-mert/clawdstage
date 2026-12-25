@@ -1,5 +1,6 @@
 //! `clawdstage-cli managed` as another program sees it: a real process, with folders of its own instead
-//! of the user's. No event is ever reported to it, so it never looks for Discord.
+//! of the user's. No event is ever reported to it, and whoever opens a session with the consent given pauses
+//! it first, or uses `--dry-run`: its card would go to the Discord of whoever runs the test.
 
 use std::{
     fs,
@@ -390,5 +391,266 @@ fn a_start_that_fails_says_nothing_and_touches_nothing() -> Outcome {
         assert_eq!(said, "", "{args:?}");
         assert_eq!(home.claude()?, "{ // mine\n}");
     }
+    Ok(())
+}
+
+impl Home {
+    /// An open Claude Code, as far as ClawdStage can tell: its process is this test.
+    fn open(&self, project: &str) -> Outcome {
+        let said = json!({
+            "sessionId": project, "cwd": format!(r"C:\made-up\{project}"), "status": "idle", "entrypoint": "cli",
+        });
+        fs::create_dir_all(self.path("claude/sessions"))?;
+        let file = format!("claude/sessions/{}.json", std::process::id());
+        Ok(fs::write(self.path(&file), said.to_string())?)
+    }
+}
+
+impl Sidecar {
+    /// The names of the projects it knows, once they are the expected ones or `patience` has run out.
+    fn projects(
+        &self,
+        expected: &[&str],
+        patience: Duration,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let begin = Instant::now();
+        loop {
+            let state = self.ask("GET /api/state", "")?.1;
+            let projects: Vec<String> = state["projects"]
+                .as_array()
+                .ok_or("no projects")?
+                .iter()
+                .filter_map(|project| project["name"].as_str().map(str::to_owned))
+                .collect();
+            if projects == expected || begin.elapsed() > patience {
+                return Ok(projects);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn set_hooks(&self, on: bool) -> Result<String, Box<dyn std::error::Error>> {
+        let body = json!({ "installed": on }).to_string();
+        Ok(self.ask("POST /api/hooks", &body)?.0)
+    }
+
+    /// Any change of the settings makes it look around, if it looks at all.
+    fn nudge(&self, seconds: u32) -> Outcome {
+        let body = json!({ "settings": { "reportSeconds": seconds } }).to_string();
+        assert_eq!(self.ask("POST /api/change", &body)?.0, "200");
+        Ok(())
+    }
+}
+
+const SOON: Duration = Duration::from_secs(20);
+const A_WHILE: Duration = Duration::from_millis(1_500);
+
+/// Paused before there is a session: a card would go to the Discord of whoever runs this test. The list of
+/// projects shows whether anybody looks.
+#[test]
+fn without_consent_open_sessions_stay_unknown() -> Outcome {
+    let home = Home::new(&json!({ "port": 0 }))?;
+    let mut sidecar = Sidecar::start(&home, &[])?;
+    assert_eq!(
+        sidecar.ask("POST /api/change", r#"{"paused":true}"#)?.0,
+        "200"
+    );
+    let nobody = |seconds| -> Outcome {
+        sidecar.nudge(seconds)?;
+        std::thread::sleep(A_WHILE);
+        assert_eq!(sidecar.projects(&[], Duration::ZERO)?, [""; 0]);
+        Ok(())
+    };
+    home.open("first")?;
+    nobody(30)?;
+
+    assert_eq!(sidecar.set_hooks(true)?, "200");
+    assert_eq!(sidecar.projects(&["first"], SOON)?, ["first"]);
+
+    assert_eq!(sidecar.set_hooks(false)?, "200");
+    assert_eq!(sidecar.projects(&[], A_WHILE)?, [""; 0]);
+    home.open("second")?;
+    nobody(40)?;
+
+    assert_eq!(sidecar.set_hooks(true)?, "200");
+    assert_eq!(sidecar.projects(&["second"], SOON)?, ["second"]);
+    assert_eq!(sidecar.ask("GET /api/state", "")?.1["live"], Value::Null);
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
+    assert_eq!(home.claude()?, CLAUDE);
+    Ok(())
+}
+
+/// The user's word counts, even while Claude Code's settings cannot be changed.
+#[test]
+fn consent_is_taken_back_even_if_the_hooks_cannot_be_removed() -> Outcome {
+    let home = Home::new(&json!({ "port": 0 }))?;
+    let mut sidecar = Sidecar::start(&home, &["--install-hooks"])?;
+    assert_eq!(
+        sidecar.ask("POST /api/change", r#"{"paused":true}"#)?.0,
+        "200"
+    );
+    home.open("app")?;
+    sidecar.nudge(30)?;
+    assert_eq!(sidecar.projects(&["app"], SOON)?, ["app"]);
+
+    let with_hooks = home.claude()?;
+    fs::write(home.path("claude/settings.json"), "{ // mine\n}")?;
+    assert_eq!(sidecar.set_hooks(false)?, "400");
+    assert_eq!(home.ours()?["manageHooks"], json!(false));
+    assert_eq!(sidecar.projects(&[], A_WHILE)?, [""; 0]);
+    assert_eq!(
+        sidecar.ask("GET /api/state", "")?.1["hooksInstalled"],
+        json!(true),
+        "they are still there"
+    );
+
+    // The end tries again.
+    fs::write(home.path("claude/settings.json"), with_hooks)?;
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
+    assert_eq!(home.claude()?, CLAUDE);
+    Ok(())
+}
+
+/// The same rule in a terminal. `--dry-run` only logs its cards.
+#[test]
+fn in_a_terminal_a_card_needs_the_consent_too() -> Outcome {
+    for agreed in [true, false] {
+        let home = Home::new(&json!({ "port": 0, "manageHooks": agreed }))?;
+        home.open("app")?;
+        let log = home.path("log");
+        let mut command = home.command(&[]);
+        let environment: Vec<_> = command
+            .get_envs()
+            .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
+            .collect();
+        command = Command::new(env!("CARGO_BIN_EXE_clawdstage-cli"));
+        for (name, value) in environment {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let mut child = command
+            .args(["run", "--dry-run"])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log)?)
+            .spawn()?;
+        // Said before it looks for sessions.
+        let spawned = Instant::now();
+        while !fs::read_to_string(&log)?.contains("hooks") && spawned.elapsed() < SOON {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let begin = Instant::now();
+        let patience = if agreed { SOON } else { A_WHILE };
+        let mut shown = false;
+        while !shown && begin.elapsed() < patience {
+            std::thread::sleep(Duration::from_millis(50));
+            shown = fs::read_to_string(&log)?.contains("| app");
+        }
+        child.kill()?;
+        child.wait()?;
+        let said = fs::read_to_string(&log)?;
+        assert!(said.contains("hooks"), "it has started: {said}");
+        assert_eq!(shown, agreed, "{said}");
+    }
+    Ok(())
+}
+
+/// Nor does it matter that the word cannot be written down.
+#[test]
+fn consent_is_taken_back_even_if_that_cannot_be_saved() -> Outcome {
+    let home = Home::new(&json!({ "port": 0 }))?;
+    let mut sidecar = Sidecar::start(&home, &["--install-hooks"])?;
+    assert_eq!(
+        sidecar.ask("POST /api/change", r#"{"paused":true}"#)?.0,
+        "200"
+    );
+    home.open("app")?;
+    sidecar.nudge(30)?;
+    assert_eq!(sidecar.projects(&["app"], SOON)?, ["app"]);
+
+    let settings = home.path("roaming/ClawdStage/settings.json");
+    let agreed = fs::read(&settings)?;
+    fs::write(&settings, "{ // mine\n}")?;
+    assert_eq!(sidecar.set_hooks(false)?, "400");
+    assert_eq!(home.claude()?, CLAUDE, "the hooks are gone");
+    assert_eq!(sidecar.projects(&[], A_WHILE)?, [""; 0]);
+
+    // The file can be read again and still knows nothing of it. The next change tells it.
+    fs::write(&settings, agreed)?;
+    sidecar.nudge(40)?;
+    std::thread::sleep(A_WHILE);
+    assert_eq!(sidecar.projects(&[], Duration::ZERO)?, [""; 0]);
+    assert_eq!(home.ours()?["manageHooks"], json!(false));
+
+    assert_eq!(sidecar.set_hooks(true)?, "200");
+    assert_eq!(sidecar.projects(&["app"], SOON)?, ["app"]);
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
+    assert_eq!(home.claude()?, CLAUDE);
+    Ok(())
+}
+
+/// Left by one that was killed after the consent was taken back.
+#[test]
+fn hooks_that_were_left_behind_go_without_consent_too() -> Outcome {
+    let home = Home::new(&json!({ "port": 0 }))?;
+    let mut killed = Sidecar::start(&home, &["--install-hooks"])?;
+    killed.child.kill()?;
+    killed.child.wait()?;
+    assert!(home.claude()?.contains("/clawdstage/hook"));
+    fs::write(
+        home.path("roaming/ClawdStage/settings.json"),
+        json!({ "port": 0, "manageHooks": false }).to_string(),
+    )?;
+    let mut sidecar = Sidecar::start(&home, &[])?;
+    assert_eq!(home.claude()?, CLAUDE);
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
+
+    // It is a favour, and no reason not to start.
+    fs::write(home.path("claude/settings.json"), "{ // mine\n}")?;
+    let mut sidecar = Sidecar::start(&home, &[])?;
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
+    assert_eq!(home.claude()?, "{ // mine\n}");
+    Ok(())
+}
+
+/// Claude Code takes its time to tell its version, and the user has changed their mind.
+#[test]
+fn the_last_word_about_the_consent_counts() -> Outcome {
+    let home = Home::new(&json!({ "port": 0 }))?;
+    fs::write(
+        home.path("claude.cmd"),
+        "@echo off\r\necho asked> \"%~dp0asked\"\r\nfor /l %%i in (1,1,30) do if not exist \"%~dp0go\" ping -n 2 127.0.0.1 >nul\r\n",
+    )?;
+    let mut command = home.command(&[]);
+    let path = command
+        .get_envs()
+        .find(|(name, _)| *name == "PATH")
+        .and_then(|(_, value)| value)
+        .ok_or("no PATH")?
+        .to_owned();
+    let path = std::env::join_paths([home.0.path(), path.as_ref()])?;
+    let mut sidecar = Sidecar::spawn(command.env("PATH", path))?;
+    let first = std::thread::scope(|scope| -> Result<String, Box<dyn std::error::Error>> {
+        let first = scope.spawn(|| sidecar.set_hooks(true).map_err(|error| error.to_string()));
+        let begin = Instant::now();
+        while !home.path("asked").exists() && begin.elapsed() < SOON {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let second = sidecar.set_hooks(false);
+        fs::write(home.path("go"), "")?;
+        assert_eq!(second?, "200");
+        Ok(first.join().map_err(|_| "the first request")??)
+    })?;
+    assert_eq!(first, "400");
+    assert_eq!(home.claude()?, CLAUDE);
+    assert_eq!(home.ours()?["manageHooks"], json!(false));
+    drop(sidecar.child.stdin.take());
+    assert!(sidecar.ended()?.success());
     Ok(())
 }

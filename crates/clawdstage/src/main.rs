@@ -41,6 +41,7 @@ fn start() -> AppResult<()> {
     let places = Places::find()?;
     if !Settings::load(&places.settings)?.manage_hooks {
         if say(CONSENT, co::MB::YESNO | co::MB::ICONQUESTION) != Some(co::DLGID::YES) {
+            hooks::clear(&places);
             // Or the question would come back every time Windows starts.
             return autostart::set(false);
         }

@@ -60,6 +60,8 @@ pub async fn run(
     let port = listener.local_addr()?.port();
     if settings.manage_hooks {
         obstacles(&places, port)?;
+    } else {
+        hooks::clear(&places);
     }
 
     let claude_dir = places.claude_dir.clone();
@@ -86,12 +88,12 @@ pub async fn run(
             set: Box::new({
                 let keeper = Arc::clone(&keeper);
                 move |on| {
-                    keeper.set(on)?;
+                    let done = keeper.set(on);
                     if !on && has_autostart {
                         // It could only ask for the consent that was just taken back.
                         autostart::set(false)?;
                     }
-                    Ok(())
+                    done
                 }
             }),
         },
@@ -110,11 +112,14 @@ pub async fn run(
         keeper.put_in()?;
     } else {
         tracing::warn!(
-            "no hooks: run `clawdstage-cli hooks install` once to let ClawdStage add them"
+            "nothing is shown yet: run `clawdstage-cli hooks install` once to let ClawdStage add its hooks"
         );
     }
     // From here on every way out goes through `take_out`.
-    let mut files = SessionFiles::new(&claude_dir, process::runs);
+    let new_look = || {
+        let mut files = SessionFiles::new(&claude_dir, process::runs);
+        move || files.poll()
+    };
     let mut serving = pin!(server::serve(listener, token, report));
     let result = match outside.page.as_ref().map(|page| announce(page, port)) {
         Some(Err(error)) => Err(error),
@@ -123,7 +128,7 @@ pub async fn run(
                 // A server that has ended cannot answer while the hooks are taken out.
                 return keeper.take_out().await.and(result);
             }
-            result = engine::run(store.subscribe(), new_show(), || files.poll(), events, is_paused, cards, found) => result,
+            result = engine::run(store.subscribe(), new_show(), new_look, events, is_paused, cards, found) => result,
             () = show(desired, store.subscribe(), report_delivery, outside.dry_run) => Ok(()),
             () = serve_page(outside.page, wires, new_show()) => Ok(()),
             _ = stop_heard.wait_for(|asked| *asked) => Ok(()),

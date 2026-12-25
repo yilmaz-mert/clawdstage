@@ -9,7 +9,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -312,7 +312,8 @@ impl Settings {
 pub struct Store {
     file: PathBuf,
     now: watch::Sender<Settings>,
-    turn: Mutex<()>,
+    /// Whoever holds it has the turn. Set while the consent is taken back, but the file does not say so yet.
+    withdrawn: Mutex<bool>,
 }
 
 impl Store {
@@ -321,7 +322,7 @@ impl Store {
         Self {
             file,
             now: watch::Sender::new(settings),
-            turn: Mutex::new(()),
+            withdrawn: Mutex::new(false),
         }
     }
 
@@ -335,16 +336,44 @@ impl Store {
 
     /// Saves what `edit` makes of the settings, and makes it known. An error changes nothing.
     pub fn change(&self, edit: impl FnOnce(&mut Settings) -> AppResult<()>) -> AppResult<()> {
-        // It guards no data that a panic could have left half done.
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.change_in_turn(&mut self.turn(), edit)
+    }
+
+    /// Takes the user's consent back. That counts for the running program even if it cannot be saved now,
+    /// which is an error; the next change that can be saved brings it into the file.
+    pub fn withdraw_consent(&self) -> AppResult<()> {
+        let mut withdrawn = self.turn();
+        *withdrawn = true;
+        let saved = self.change_in_turn(&mut withdrawn, |_| Ok(()));
+        self.now
+            .send_if_modified(|settings| std::mem::take(&mut settings.manage_hooks));
+        saved
+    }
+
+    fn turn(&self) -> MutexGuard<'_, bool> {
+        // A panic cannot have left it half done.
+        self.withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change_in_turn(
+        &self,
+        withdrawn: &mut bool,
+        edit: impl FnOnce(&mut Settings) -> AppResult<()>,
+    ) -> AppResult<()> {
         // The file may have been edited by hand since the start. One that cannot be read is not replaced.
         let mut settings = if self.file.exists() {
             Settings::load(&self.file)?
         } else {
             self.now.borrow().clone()
         };
+        if *withdrawn {
+            settings.manage_hooks = false;
+        }
         edit(&mut settings)?;
         settings.save(&self.file)?;
+        *withdrawn = false;
         log_unknown(&settings, &self.now.borrow().unknown);
         self.now.send_replace(settings);
         Ok(())

@@ -26,42 +26,89 @@ pub fn now() -> Millis {
 /// Runs until one of the channels has no other end any more. While paused there is no card, but what
 /// happens is still followed.
 ///
-/// `look` asks the agents' own files what the events leave out, first at the start: a session may be open
-/// already. Without a session there is nothing to ask and no clock to watch: the task sleeps until the next
-/// event.
-pub async fn run(
+/// Without the user's consent (`manage_hooks`) nothing is: there is no card, nobody looks at the agents'
+/// files, and reports that come all the same are dropped. Taken back while this runs, it also takes along
+/// everything that was known.
+///
+/// `new_look` makes the one who asks the agents' own files what the events leave out, first at the start: a
+/// session may be open already. Without a session there is nothing to ask and no clock to watch: the task
+/// sleeps until the next event.
+pub async fn run<L: FnMut() -> Vec<StageEvent>>(
     mut settings: watch::Receiver<Settings>,
     mut show: Show,
-    mut look: impl FnMut() -> Vec<StageEvent>,
+    new_look: impl Fn() -> L,
     mut events: mpsc::Receiver<StageEvent>,
     mut paused: watch::Receiver<bool>,
     cards: watch::Sender<Option<Card>>,
     projects: watch::Sender<Vec<String>>,
 ) -> AppResult<()> {
+    loop {
+        while !settings.borrow_and_update().manage_hooks {
+            tokio::select! {
+                // Whoever has not noticed yet that the hooks are gone still reports.
+                event = events.recv() => if event.is_none() { return Ok(()) },
+                changed = settings.changed() => if changed.is_err() { return Ok(()) },
+                () = cards.closed() => return Ok(()),
+            }
+        }
+        let goes_on = follow(
+            &mut settings,
+            &mut show,
+            new_look(),
+            &mut events,
+            &mut paused,
+            &cards,
+            &projects,
+        )
+        .await?;
+        if !goes_on {
+            return Ok(());
+        }
+        cards.send_if_modified(|card| card.take().is_some());
+        projects.send_if_modified(|known| !std::mem::take(known).is_empty());
+    }
+}
+
+/// Runs while there is consent. Returns whether it was taken back; if not, a channel has no other end.
+async fn follow(
+    settings: &mut watch::Receiver<Settings>,
+    show: &mut Show,
+    mut look: impl FnMut() -> Vec<StageEvent>,
+    events: &mut mpsc::Receiver<StageEvent>,
+    paused: &mut watch::Receiver<bool>,
+    cards: &watch::Sender<Option<Card>>,
+    projects: &watch::Sender<Vec<String>>,
+) -> AppResult<bool> {
     let mut stage = Stage::new(0);
     let mut choices = settings.borrow_and_update().clone();
     let mut taken_back = 0_u32;
     let profile = std::env::var("USERPROFILE").ok();
-    let mut next_look = Some(Instant::now());
+    let mut next_look = None;
+    // Waits for nothing: whatever has come in the meantime must not take its place.
+    let mut is_first = true;
     loop {
-        let is_time = tokio::select! {
-            event = events.recv() => match event {
-                // A new session is looked up at once: it may be a script that must not be shown.
-                Some(event) => stage.apply(event, now()),
-                None => return Ok(()),
-            },
-            () = async { sleep_until(next_look.unwrap_or_else(Instant::now)).await }, if next_look.is_some() => true,
-            changed = settings.changed() => match changed {
-                // It may bring back a session that nobody has looked at for hours.
-                Ok(()) => next_look.is_none(),
-                Err(_) => return Ok(()),
-            },
-            changed = paused.changed() => match changed {
-                Ok(()) => false,
-                Err(_) => return Ok(()),
-            },
-            () = cards.closed() => return Ok(()),
-        };
+        let is_time = std::mem::take(&mut is_first)
+            || tokio::select! {
+                event = events.recv() => match event {
+                    // A new session is looked up at once: it may be a script that must not be shown.
+                    Some(event) => stage.apply(event, now()),
+                    None => return Ok(false),
+                },
+                () = async { sleep_until(next_look.unwrap_or_else(Instant::now)).await }, if next_look.is_some() => true,
+                changed = settings.changed() => match changed {
+                    // It may bring back a session that nobody has looked at for hours.
+                    Ok(()) => next_look.is_none(),
+                    Err(_) => return Ok(false),
+                },
+                changed = paused.changed() => match changed {
+                    Ok(()) => false,
+                    Err(_) => return Ok(false),
+                },
+                () = cards.closed() => return Ok(false),
+            };
+        if !settings.borrow().manage_hooks {
+            return Ok(true);
+        }
         if is_time {
             for said in look() {
                 stage.apply(said, now());
@@ -69,6 +116,9 @@ pub async fn run(
         }
         let now = now();
         let latest = settings.borrow_and_update().clone();
+        if !latest.manage_hooks {
+            return Ok(true);
+        }
         if latest.takes_back_from(&choices) {
             taken_back = taken_back.wrapping_add(1);
         }
@@ -82,7 +132,7 @@ pub async fn run(
             .scene(now, |scene| visible(scene).is_some())
             .filter(|_| !hidden)
             .and_then(|scene| visible(&scene))
-            .map(|view| compose(view, &choices, &mut show, now))
+            .map(|view| compose(view, &choices, show, now))
             .transpose()?
             .map(|card| Card { taken_back, ..card });
         cards.send_if_modified(|current| {
@@ -138,6 +188,13 @@ mod tests {
         }
     }
 
+    fn agreed() -> Settings {
+        Settings {
+            manage_hooks: true,
+            ..Settings::default()
+        }
+    }
+
     #[tokio::test]
     async fn events_become_cards_and_hidden_sessions_do_not() -> AppResult<()> {
         let folder = tempfile::tempdir()?;
@@ -148,19 +205,22 @@ mod tests {
         )?;
         let settings = Settings {
             stealth: vec!["secret".to_owned()],
-            ..Settings::default()
+            ..agreed()
         };
         let (send, events) = mpsc::channel(8);
         let (cards, mut card) = watch::channel(None);
         let (pause, paused) = watch::channel(false);
         let (choose, settings) = watch::channel(settings);
         let (projects, known) = watch::channel(Vec::new());
-        let mut files = SessionFiles::new(folder.path(), |_, _| Some(true));
+        let claude_dir = folder.path().to_owned();
         let running = tokio::spawn(async move {
             run(
                 settings,
                 Show::new(CustomVerbs::None, 1),
-                || files.poll(),
+                || {
+                    let mut files = SessionFiles::new(&claude_dir, |_, _| Some(true));
+                    move || files.poll()
+                },
                 events,
                 paused,
                 cards,
@@ -234,7 +294,7 @@ mod tests {
         let (send, events) = mpsc::channel(8);
         let (cards, mut card) = watch::channel(None);
         let (_pause, paused) = watch::channel(false);
-        let (_choose, settings) = watch::channel(Settings::default());
+        let (_choose, settings) = watch::channel(agreed());
         let look = {
             let (looks, over) = (Arc::clone(&looks), Arc::clone(&over));
             move || {
@@ -249,7 +309,7 @@ mod tests {
         tokio::spawn(run(
             settings,
             Show::new(CustomVerbs::None, 1),
-            look,
+            move || look.clone(),
             events,
             paused,
             cards,
@@ -289,6 +349,179 @@ mod tests {
         assert!(after(10).await >= 9, "and it starts again");
         tell(EventKind::Interrupted).await?;
         assert!(after(60).await <= 8, "less often while it does nothing");
+        Ok(())
+    }
+
+    /// The engine with real session files, counting how often it looks at them.
+    struct Watched {
+        folder: tempfile::TempDir,
+        looks: Arc<AtomicU32>,
+        events: mpsc::Sender<StageEvent>,
+        choose: watch::Sender<Settings>,
+        card: watch::Receiver<Option<Card>>,
+        projects: watch::Receiver<Vec<String>>,
+        paused: watch::Sender<bool>,
+    }
+
+    impl Watched {
+        fn start(settings: Settings, open: &[&str]) -> AppResult<Self> {
+            let folder = tempfile::tempdir()?;
+            std::fs::create_dir(folder.path().join("sessions"))?;
+            let looks = Arc::new(AtomicU32::new(0));
+            let (events, heard) = mpsc::channel(8);
+            let (choose, settings) = watch::channel(settings);
+            let (cards, card) = watch::channel(None);
+            let (found, projects) = watch::channel(Vec::new());
+            let (pause, paused) = watch::channel(false);
+            let watched = Self {
+                looks: Arc::clone(&looks),
+                folder,
+                events,
+                choose,
+                card,
+                projects,
+                paused: pause,
+            };
+            for name in open {
+                watched.open(name)?;
+            }
+            let claude_dir = watched.folder.path().to_owned();
+            tokio::spawn(run(
+                settings,
+                Show::new(CustomVerbs::None, 1),
+                move || {
+                    let mut files = SessionFiles::new(&claude_dir, |_, _| Some(true));
+                    let looks = Arc::clone(&looks);
+                    move || {
+                        looks.fetch_add(1, Relaxed);
+                        files.poll()
+                    }
+                },
+                heard,
+                paused,
+                cards,
+                found,
+            ));
+            Ok(watched)
+        }
+
+        /// Named after a process, as Claude Code does it.
+        fn file(&self, name: &str) -> std::path::PathBuf {
+            let pid = name.len();
+            self.folder.path().join(format!("sessions/{pid}.json"))
+        }
+
+        fn open(&self, name: &str) -> AppResult<()> {
+            let said = serde_json::json!({
+                "sessionId": name, "cwd": format!(r"E:\{name}"), "status": "idle", "entrypoint": "cli",
+            });
+            Ok(std::fs::write(self.file(name), said.to_string())?)
+        }
+
+        fn agree(&self, on: bool) {
+            self.choose
+                .send_modify(|settings| settings.manage_hooks = on);
+        }
+
+        async fn hears(&self, session: &str) -> AppResult<()> {
+            self.events
+                .send(event(session, EventKind::Prompt))
+                .await
+                .map_err(|_| AppError::DiscordTimeout)
+        }
+
+        /// What is on the card and in the list of projects, and how often somebody looked meanwhile.
+        async fn after(&self, time: Duration) -> (Option<String>, Vec<String>, u32) {
+            tokio::time::sleep(time).await;
+            let shown = self.card.borrow().clone();
+            (
+                shown.map(|card| card.activity.state),
+                self.projects.borrow().clone(),
+                self.looks.swap(0, Relaxed),
+            )
+        }
+    }
+
+    const MOMENT: Duration = Duration::from_millis(1);
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn without_consent_nobody_looks_and_nothing_is_shown() -> AppResult<()> {
+        let watched = Watched::start(Settings::default(), &["open"])?;
+        assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
+        // Hooks of a ClawdStage that was killed may still report.
+        watched.hears("heard").await?;
+        assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
+        // Any other setting is no consent.
+        watched
+            .choose
+            .send_modify(|settings| settings.show_file = true);
+        assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
+        Ok(())
+    }
+
+    /// What came while there was no consent must not take the place of the first look.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_is_open_is_found_whatever_came_before_the_consent() -> AppResult<()> {
+        // Which of several things the engine takes first is left to chance.
+        for _ in 0..20 {
+            let watched = Watched::start(Settings::default(), &["open"])?;
+            watched.after(MOMENT).await;
+            watched.paused.send_replace(true);
+            watched.agree(true);
+            let (card, projects, looks) = watched.after(MOMENT).await;
+            assert_eq!((card, looks), (None, 1), "paused");
+            assert_eq!(projects, [r"E:\open"]);
+            watched.paused.send_replace(false);
+            assert_eq!(watched.after(MOMENT).await.0.as_deref(), Some("open"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn consent_taken_back_clears_the_card_at_once_and_given_again_finds_who_is_open()
+    -> AppResult<()> {
+        let watched = Watched::start(agreed(), &["first"])?;
+        let (card, projects, looks) = watched.after(MINUTE).await;
+        assert_eq!(card.as_deref(), Some("first"));
+        assert_eq!(projects, [r"E:\first"]);
+        assert!(looks > 0);
+
+        watched.agree(false);
+        assert_eq!(watched.after(MOMENT).await, (None, Vec::new(), 0));
+        // Sessions that have not noticed yet still report, and others are opened.
+        watched.hears("first").await?;
+        watched.hears("heard").await?;
+        watched.open("second")?;
+        std::fs::remove_file(watched.file("first"))?;
+        assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
+
+        watched.agree(true);
+        let (card, projects, looks) = watched.after(MOMENT).await;
+        assert_eq!(card.as_deref(), Some("second"));
+        assert_eq!(
+            projects,
+            [r"E:\second"],
+            "what was known before is forgotten"
+        );
+        assert_eq!(looks, 1);
+        Ok(())
+    }
+
+    /// The report is already waiting when the consent goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_report_that_comes_with_the_withdrawal_is_not_shown() -> AppResult<()> {
+        // Which of the two the engine takes first is left to chance.
+        for _ in 0..20 {
+            let watched = Watched::start(agreed(), &[])?;
+            watched.after(MOMENT).await;
+            let mut card = watched.card.clone();
+            card.mark_unchanged();
+            watched.hears("late").await?;
+            watched.agree(false);
+            assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
+            assert!(!card.has_changed().unwrap_or(true), "not even for a moment");
+        }
         Ok(())
     }
 }

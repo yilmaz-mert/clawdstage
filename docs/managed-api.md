@@ -24,7 +24,7 @@ Versions of different age may share that file:
 | | |
 |---|---|
 | `--install-hooks` | The user has agreed, in your own window, that ClawdStage adds its hooks to Claude Code's settings while it runs. The consent is saved as `manageHooks`. |
-| without it | A consent saved earlier counts. Without one ClawdStage runs, but hears nothing until `POST /api/hooks`. |
+| without it | A consent saved earlier counts. Without one ClawdStage runs, but hears nothing, looks at nothing and shows no card until `POST /api/hooks`. |
 
 **stdin** has to be a pipe that you keep open and never write to. When it closes, ClawdStage ends. Windows closes it when your program ends or crashes, so nothing is left behind. Do not let other child processes inherit your end of it. With no stdin at all (`NUL`) ClawdStage ends at once.
 
@@ -94,7 +94,7 @@ Cheap enough to ask once a second while somebody is looking.
   - `onItsWay`: Discord still shows the card before. This can take up to 20 seconds.
   - `done`: Discord shows `live`.
   - `refused`: Discord did not accept this card and shows none.
-- `projects`: the ones seen since the start. For the user's own eyes; do not store or send them.
+- `projects`: the ones seen since the start, or since the consent was given if that was later. For the user's own eyes; do not store or send them.
 - `problems`: what in Claude Code's settings keeps the hooks from working: `allHooksOff`, `addressNotAllowed`, `unreadable`.
 - `autostart`: always `null` in managed mode.
 
@@ -129,8 +129,12 @@ Every field is optional. A request that is refused with 400 changes nothing.
 
 ### `POST /api/hooks`
 
-- `{"installed": true}`: the user has agreed. Adds the hooks now and at every later start. It asks Claude Code for its version first, so it can take a few seconds.
-- `{"installed": false}`: takes them out and takes the consent back.
+- `{"installed": true}`: the user has agreed. Adds the hooks now and at every later start, and finds the sessions that are open already. It asks Claude Code for its version first, so it can take a few seconds.
+- `{"installed": false}`: takes the consent back, and then the hooks out. The card goes at once, and everything known about sessions and `projects` is forgotten. The answer is 400 if one of the two settings files cannot be changed at that moment. The card and the consent are gone all the same, but repeat the request:
+  - `hooksInstalled` is still `true`: the hooks could not be taken out. ClawdStage also tries it again when it ends, and at the next start without consent.
+  - Otherwise the consent could not be deleted from ClawdStage's own file, and would count again at the next start.
+
+v0.0.4 went on showing open sessions without consent.
 
 ### `POST /api/shutdown`
 
