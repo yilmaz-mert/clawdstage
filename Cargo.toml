@@ -4,7 +4,7 @@ members = ["crates/clawdstage-core", "crates/clawdstage", "tools/spritegen"]
 default-members = ["crates/clawdstage"]
 
 [workspace.package]
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
