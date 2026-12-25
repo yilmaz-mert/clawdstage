@@ -14,6 +14,13 @@ clawdstage-cli-x86_64-pc-windows-msvc.exe managed [--install-hooks]
 
 There is no icon and no message box, and "start with Windows" is never touched. The settings are the same as those of ClawdStage on its own, `%APPDATA%\ClawdStage\settings.json`.
 
+Versions of different age may share that file:
+
+- A setting that a version does not know (a name at the top level of the file) does not keep it from starting. It is left in the file with its value whenever ClawdStage saves, its name is logged once as a warning, and the API neither shows nor changes it.
+- The exception is a name that differs from `stealth`, `showProject`, `showAgents`, `showVerb` or `showTimer` only by upper and lower case or by up to two letters. It is taken for a misspelling that would publish more than the user wants, and ClawdStage does not start.
+- An unknown value of a known setting, such as `"language": "de"`, is an error too. So a new version must never add a value to an existing setting, only a setting with a new name.
+- v0.0.3 and earlier do not start with a file that holds any setting they do not know.
+
 | | |
 |---|---|
 | `--install-hooks` | The user has agreed, in your own window, that ClawdStage adds its hooks to Claude Code's settings while it runs. The consent is saved as `manageHooks`. |
@@ -31,7 +38,7 @@ Ignore fields that you do not know. The port and the token of the API are new at
 
 **stderr** is the log. It holds no prompts, commands or tokens. Keep reading it, close it, or send it to `NUL`: a pipe that is open and full would stop ClawdStage. `RUST_LOG` has no effect in managed mode.
 
-If stdout ends without a line, the start has failed: the exit code is 1 and the last line on stderr says why. The usual reasons are that ClawdStage is running already (`port 47650 is taken`), that the Claude Code for the terminal is too old, or that a settings file is not valid JSON.
+If stdout ends without a line, the start has failed: the exit code is 1 and the last line on stderr says why. The usual reasons are that ClawdStage is running already (`port 47650 is taken`), that the Claude Code for the terminal is too old, or that a settings file is not valid.
 
 ## End
 

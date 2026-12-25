@@ -633,6 +633,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_setting_from_a_later_version_is_kept_but_not_shown_or_changed() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        let file = visitor.folder.path().join("settings.json");
+        let text = r#"{"fromTheFuture":{"deep":["kept"]},"showFile":false}"#;
+        std::fs::write(&file, text)?;
+        for bad in [
+            r#"{"settings":{"fromTheFuture":2}}"#,
+            r#"{"settings":{"showFile":true,"fromTheFuture":null}}"#,
+            r#"{"settings":{"unheardOf":1}}"#,
+        ] {
+            assert_eq!(visitor.good("POST /api/change", bad).await?.0, "400");
+            assert_eq!(std::fs::read_to_string(&file)?, text, "{bad}");
+        }
+
+        let change = r#"{"settings":{"showFile":true},"hide":"app"}"#;
+        assert_eq!(visitor.good("POST /api/change", change).await?.0, "200");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+        assert_eq!(saved["fromTheFuture"], json!({ "deep": ["kept"] }));
+        assert_eq!(saved["showFile"], json!(true));
+        // The running program knows it now, and it stays closed to the API all the same.
+        let bad = r#"{"settings":{"fromTheFuture":2}}"#;
+        assert_eq!(visitor.good("POST /api/change", bad).await?.0, "400");
+        for line in ["GET /api/state", "GET /api/state/coding/0"] {
+            let (status, state) = visitor.good(line, "").await?;
+            assert_eq!(status, "200");
+            assert_eq!(state["settings"]["showFile"], json!(true));
+            let state = state.to_string();
+            assert!(
+                !state.contains("fromTheFuture") && !state.contains("kept"),
+                "{state}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn another_program_gets_the_state_without_the_example() -> AppResult<()> {
         let visitor = Visitor::start_with(None)?;
         let (status, state) = visitor.good("GET /api/state", "").await?;

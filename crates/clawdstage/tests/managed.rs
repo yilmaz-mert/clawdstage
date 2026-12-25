@@ -192,6 +192,81 @@ fn it_ends_cleanly_when_its_parent_is_gone() -> Outcome {
     Ok(())
 }
 
+/// Vanta Deck may bring an older ClawdStage than the one that wrote the file.
+#[test]
+fn a_setting_from_a_later_version_stays_in_the_file_and_out_of_the_log() -> Outcome {
+    let future = json!({ "deep": ["private words", 1, null, { "x": 2.5 }] });
+    let home = Home::new(&json!({ "fromTheFuture": future, "port": 0, "other": [true] }))?;
+    let mut sidecar = Sidecar::spawn(home.command(&["--install-hooks"]).stderr(Stdio::piped()))?;
+    let mut stderr = sidecar.child.stderr.take().ok_or("no stderr")?;
+    let log = std::thread::spawn(move || {
+        let mut log = String::new();
+        stderr.read_to_string(&mut log).map(|_| log)
+    });
+    for (line, body) in [
+        ("POST /api/hooks", r#"{"installed":false}"#),
+        ("POST /api/hooks", r#"{"installed":true}"#),
+        (
+            "POST /api/change",
+            r#"{"settings":{"showFile":true},"hide":"app"}"#,
+        ),
+        ("POST /api/change", r#"{"unhide":"app"}"#),
+        ("POST /api/shutdown", ""),
+    ] {
+        assert_eq!(sidecar.ask(line, body)?.0, "200", "{line} {body}");
+        let ours = home.ours()?;
+        assert_eq!(
+            (&ours["fromTheFuture"], &ours["other"]),
+            (&future, &json!([true])),
+            "{line} {body}"
+        );
+    }
+    assert!(sidecar.ended()?.success());
+    assert_eq!(home.claude()?, CLAUDE);
+    assert_eq!(home.ours()?["showFile"], json!(true));
+
+    let log = log.join().map_err(|_| "the log was not read")??;
+    for name in ["fromTheFuture", "other"] {
+        let warnings: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains(&format!("\"{name}\"")))
+            .collect();
+        assert!(
+            warnings.len() == 1 && warnings[0].contains("WARN"),
+            "{name}: {log}"
+        );
+    }
+    assert!(
+        !log.contains("private words") && !log.contains("deep"),
+        "{log}"
+    );
+    Ok(())
+}
+
+/// A misspelt privacy setting would publish what the user wants to hide.
+#[test]
+fn a_misspelt_privacy_setting_stops_the_start_and_is_named() -> Outcome {
+    let ours = json!({ "port": 0, "stelth": ["private words"] });
+    let home = Home::new(&ours)?;
+    // Its stdin stays open: a parent that has gone is a reason to end without a complaint.
+    let mut child = home
+        .command(&["--install-hooks"])
+        .stderr(Stdio::piped())
+        .spawn()?;
+    assert_eq!(wait(&mut child)?.code(), Some(1));
+    let (mut said, mut log) = (String::new(), String::new());
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    stdout.ok_or("no stdout")?.read_to_string(&mut said)?;
+    stderr.ok_or("no stderr")?.read_to_string(&mut log)?;
+    assert_eq!(said, "");
+    assert!(
+        log.contains("\"stelth\"") && log.contains("\"stealth\"") && !log.contains("private words"),
+        "{log}"
+    );
+    assert_eq!((home.claude()?.as_str(), home.ours()?), (CLAUDE, ours));
+    Ok(())
+}
+
 /// A parent that crashes takes the reader of the log with it.
 #[test]
 fn a_log_nobody_reads_is_no_reason_to_leave_the_hooks() -> Outcome {

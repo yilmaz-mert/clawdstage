@@ -1,5 +1,9 @@
 //! The user's choices. A file that cannot be read in full is an error, never a default: a lost
 //! Stealth entry would publish what it was there to hide.
+//!
+//! Versions of different age share the file. A name that this one does not know is kept with its value and
+//! logged once, unless it looks like a misspelt privacy setting. An unknown value of a known setting is an
+//! error, so a later version has to bring a new name rather than a new value for an old one.
 
 use std::{
     fs,
@@ -25,8 +29,35 @@ pub enum Language {
     Tr,
 }
 
+/// Every name in the file that means something to this version.
+const KNOWN: [&str; 13] = [
+    "showProject",
+    "showFolder",
+    "showFile",
+    "showAgents",
+    "showVerb",
+    "showTimer",
+    "activityType",
+    "reportSeconds",
+    "stealth",
+    "port",
+    "manageHooks",
+    "language",
+    "discordClientId",
+];
+
+/// Those that publish more when they are missing.
+const PRIVACY: [&str; 5] = [
+    "stealth",
+    "showProject",
+    "showAgents",
+    "showVerb",
+    "showTimer",
+];
+
+/// Names that are not in [`KNOWN`] end up in `unknown`, see [`Settings::load`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub show_project: bool,
     pub show_folder: bool,
@@ -51,6 +82,43 @@ pub struct Settings {
         deserialize_with = "text_or_none"
     )]
     pub discord_client_id: Option<String>,
+    /// What a later version has written, for [`Settings::save`] to put back. Skipped here, so that it does
+    /// not get into the answers of the API. The values are never logged.
+    #[serde(skip)]
+    pub(crate) unknown: Map<String, Value>,
+}
+
+/// The settings as they are in the file.
+#[derive(Serialize)]
+struct Everything<'a> {
+    #[serde(flatten)]
+    known: &'a Settings,
+    #[serde(flatten)]
+    unknown: &'a Map<String, Value>,
+}
+
+/// The privacy setting that `name` was probably meant to be.
+fn misspelt(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    PRIVACY
+        .into_iter()
+        .find(|known| distance(&name, &known.to_ascii_lowercase()) <= 2)
+}
+
+/// How many letters have to be added, left out or replaced to get from one word to the other.
+fn distance(from: &str, to: &str) -> usize {
+    let to: Vec<char> = to.chars().collect();
+    let mut row: Vec<usize> = (0..=to.len()).collect();
+    for (done, letter) in from.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = done + 1;
+        for (at, other) in to.iter().enumerate() {
+            let replaced = diagonal + usize::from(letter != *other);
+            diagonal = row[at + 1];
+            row[at + 1] = replaced.min(diagonal + 1).min(row[at] + 1);
+        }
+    }
+    row[to.len()]
 }
 
 fn text_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
@@ -82,6 +150,7 @@ impl Default for Settings {
             manage_hooks: false,
             language: None,
             discord_client_id: None,
+            unknown: Map::new(),
         }
     }
 }
@@ -95,15 +164,31 @@ pub fn config_dir() -> AppResult<PathBuf> {
 }
 
 impl Settings {
-    /// A missing file means the defaults.
+    /// A missing file means the defaults. Unknown names are for [`Store`] to log: this is called often.
     pub fn load(file: &Path) -> AppResult<Self> {
         match fs::read(file) {
             Ok(bytes) => {
                 let invalid = |why: String| {
                     AppError::InvalidInput(format!("{} is not valid: {why}", file.display()))
                 };
-                let settings: Self = serde_json::from_slice(without_bom(&bytes))
-                    .map_err(|error| invalid(error.to_string()))?;
+                let bytes = without_bom(&bytes);
+                // Straight from the text, which tells the line of a mistake and refuses a setting that is
+                // there twice.
+                let mut settings: Self =
+                    serde_json::from_slice(bytes).map_err(|error| invalid(error.to_string()))?;
+                let all: Map<String, Value> =
+                    serde_json::from_slice(bytes).map_err(|error| invalid(error.to_string()))?;
+                settings.unknown = all
+                    .into_iter()
+                    .filter(|(name, _)| !KNOWN.contains(&name.as_str()))
+                    .collect();
+                for name in settings.unknown.keys() {
+                    if let Some(right) = misspelt(name) {
+                        return Err(invalid(format!(
+                            "there is no setting {name:?}, did you mean {right:?}?"
+                        )));
+                    }
+                }
                 settings
                     .check()
                     .map_err(|error| invalid(error.to_string()))?;
@@ -141,10 +226,16 @@ impl Settings {
                     "\"{name}\" is not changed this way"
                 )));
             }
+            // Also one that the file holds: what it means is not known here.
+            if !KNOWN.contains(&name.as_str()) {
+                return Err(AppError::InvalidInput(format!(
+                    "there is no setting {name:?}"
+                )));
+            }
             all[name] = value;
         }
-        // Names that do not exist are refused here.
-        let settings: Self = serde_json::from_value(all)?;
+        let mut settings: Self = serde_json::from_value(all)?;
+        settings.unknown = self.unknown.clone();
         settings.check()?;
         Ok(settings)
     }
@@ -183,8 +274,12 @@ impl Settings {
         self.stealth.retain(|known| known != entry);
     }
 
+    /// With what was unknown in the file it came from.
     pub fn save(&self, file: &Path) -> AppResult<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
+        let mut bytes = serde_json::to_vec_pretty(&Everything {
+            known: self,
+            unknown: &self.unknown,
+        })?;
         bytes.push(b'\n');
         write_atomic(file, &bytes)
     }
@@ -211,6 +306,7 @@ pub struct Store {
 
 impl Store {
     pub fn new(file: PathBuf, settings: Settings) -> Self {
+        log_unknown(&settings, &Map::new());
         Self {
             file,
             now: watch::Sender::new(settings),
@@ -238,8 +334,20 @@ impl Store {
         };
         edit(&mut settings)?;
         settings.save(&self.file)?;
+        log_unknown(&settings, &self.now.borrow().unknown);
         self.now.send_replace(settings);
         Ok(())
+    }
+}
+
+/// Says which names are not known, except for those `told` before. Never their values.
+fn log_unknown(settings: &Settings, told: &Map<String, Value>) {
+    for name in settings.unknown.keys() {
+        if !told.contains_key(name) {
+            tracing::warn!(
+                "the setting {name:?} is not known to this version, and is kept as it is"
+            );
+        }
     }
 }
 
@@ -316,6 +424,8 @@ impl Drop for Staged<'_> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -343,6 +453,12 @@ mod tests {
             r#"{"stealht":["x"]}"#,
             r#"{"stealth":"x"}"#,
             r#"{"stealth":["~/x"]}"#,
+            // The second one would take the place of the first.
+            r#"{"stealth":["x"],"stealth":[]}"#,
+            r#"{"discordClientId":"12"}"#,
+            // Values are not kept like names: what they mean for the card is not known.
+            r#"{"language":"de"}"#,
+            r#"{"activityType":"juggling"}"#,
         ] {
             fs::write(&file, broken)?;
             assert!(Settings::load(&file).is_err(), "{broken}");
@@ -380,6 +496,159 @@ mod tests {
         Ok(())
     }
 
+    /// Without `..`, so that a new setting has to be added here, and then to `KNOWN`.
+    #[test]
+    fn every_setting_is_known_and_none_looks_like_a_mistake() -> AppResult<()> {
+        let all = serde_json::to_value(Settings {
+            show_project: true,
+            show_folder: true,
+            show_file: true,
+            show_agents: true,
+            show_verb: true,
+            show_timer: true,
+            activity_type: ActivityType::Playing,
+            report_seconds: 1,
+            stealth: Vec::new(),
+            port: 1,
+            manage_hooks: true,
+            language: Some(Language::En),
+            discord_client_id: Some(String::new()),
+            unknown: Map::new(),
+        })?;
+        let names: Vec<&String> = all.as_object().into_iter().flat_map(Map::keys).collect();
+        assert_eq!(names, KNOWN);
+        // A new setting that is too much like one of `PRIVACY` would keep older versions from starting.
+        for name in KNOWN {
+            let expected = PRIVACY.into_iter().find(|known| *known == name);
+            assert_eq!(misspelt(name), expected, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn letters_apart() {
+        for (from, to, expected) in [
+            ("", "", 0),
+            ("", "abc", 3),
+            ("stealth", "stealth", 0),
+            ("stelth", "stealth", 1),
+            ("stealht", "stealth", 2),
+            ("kitten", "sitting", 3),
+            ("çok", "cok", 1),
+        ] {
+            assert_eq!(distance(from, to), expected, "{from} {to}");
+            assert_eq!(distance(to, from), expected, "{to} {from}");
+        }
+    }
+
+    /// What a later version could have written.
+    const FUTURE: &str = r#"{
+  "fromTheFuture": 1,
+  "showFile": true,
+  "theme": { "dark": [1, 2.5, null, { "deep": "yes" }], "name": "Çok \"gizli\"" },
+  "stealth": ["secret"],
+  "host": null,
+  "windows": [true, -7, "x"]
+}"#;
+
+    /// The names no version knows yet, with their values and in their order.
+    fn foreign(file: &Path) -> AppResult<Vec<(String, Value)>> {
+        let all: Map<String, Value> = serde_json::from_slice(&fs::read(file)?)?;
+        Ok(all
+            .into_iter()
+            .filter(|(name, _)| {
+                ["fromTheFuture", "theme", "host", "windows"].contains(&name.as_str())
+            })
+            .collect())
+    }
+
+    #[test]
+    fn a_setting_from_a_later_version_is_no_reason_to_fail() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        fs::write(&file, FUTURE)?;
+        let settings = Settings::load(&file)?;
+        assert!(settings.show_file && settings.is_stealth(r"E:\secret"));
+        assert_eq!(settings.port, DEFAULT_PORT);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_from_a_later_version_survive_every_change() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        fs::write(&file, FUTURE)?;
+        let before = foreign(&file)?;
+        assert_eq!(before.len(), 4);
+
+        // As the hook commands do it.
+        let mut settings = Settings::load(&file)?;
+        settings.manage_hooks = true;
+        settings.save(&file)?;
+        assert_eq!(foreign(&file)?, before);
+
+        let store = Store::new(file.clone(), Settings::load(&file)?);
+        store.change(|settings| {
+            *settings = settings.with(serde_json::from_str(r#"{"showFile":false}"#)?)?;
+            Ok(())
+        })?;
+        assert_eq!(foreign(&file)?, before);
+        store.change(|settings| settings.hide("app"))?;
+        assert_eq!(foreign(&file)?, before);
+        store.change(|settings| {
+            settings.unhide("secret");
+            Ok(())
+        })?;
+        assert_eq!(foreign(&file)?, before);
+
+        let saved = Settings::load(&file)?;
+        assert!(saved.manage_hooks && !saved.show_file);
+        assert_eq!(saved.stealth, ["app"]);
+        assert_eq!(store.now(), saved);
+
+        // Also when somebody deletes the file under a running program.
+        fs::remove_file(&file)?;
+        store.change(|settings| settings.hide("other"))?;
+        assert_eq!(foreign(&file)?, before);
+        Ok(())
+    }
+
+    /// Otherwise the project would be published that the entry was there to hide.
+    #[test]
+    fn a_misspelt_privacy_setting_is_an_error() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        for (wrong, right) in [
+            ("stelth", "stealth"),
+            ("stealht", "stealth"),
+            ("Stealth", "stealth"),
+            ("showprojct", "showProject"),
+            ("show_project", "showProject"),
+            ("showAgent", "showAgents"),
+            ("showVerbs", "showVerb"),
+            ("SHOWTIMER", "showTimer"),
+        ] {
+            let text = json!({ "showFile": true, wrong: ["private words"] }).to_string();
+            fs::write(&file, &text)?;
+            let Err(error) = Settings::load(&file) else {
+                return Err(AppError::InvalidInput(format!("{wrong} was accepted")));
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains(&format!("\"{wrong}\"")) && error.contains(&format!("\"{right}\"")),
+                "{error}"
+            );
+            assert!(!error.contains("private words"), "{error}");
+            let store = Store::new(file.clone(), Settings::default());
+            assert!(store.change(|settings| settings.hide("app")).is_err());
+            assert_eq!(fs::read_to_string(&file)?, text);
+        }
+        // A slip in one of the others publishes nothing more.
+        fs::write(&file, r#"{"showFoldr":true,"prot":1,"langauge":"de"}"#)?;
+        assert_eq!(Settings::load(&file)?.port, DEFAULT_PORT);
+        Ok(())
+    }
+
     /// Written by the version before `language` and `discordClientId`.
     #[test]
     fn a_file_from_an_older_version_still_loads_and_an_older_version_can_read_ours() -> AppResult<()>
@@ -406,7 +675,7 @@ mod tests {
         let settings = Settings::load(&file)?;
         assert!(settings.show_file && settings.manage_hooks && settings.is_stealth(r"E:\secret"));
         assert_eq!(settings.discord_app(), "1585705796497440780");
-        // It knows no other names, and would refuse them.
+        // Up to 0.0.3 it knows no other names, and refuses them.
         settings.save(&file)?;
         assert_eq!(fs::read_to_string(&file)?, old);
         Ok(())
