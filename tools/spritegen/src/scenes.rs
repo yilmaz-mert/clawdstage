@@ -39,20 +39,20 @@ const fn scene(
     }
 }
 
-pub const SCENES: [Scene; 41] = [
+pub const SCENES: [Scene; 53] = [
     scene(
         "thinking",
         "hatching",
         (24, 12),
         hatching,
-        &[Plain, Party, Dino, Propeller, Wizard, Crown, Flowers],
+        &[Plain, Party, Dino, Propeller, Wizard, Crown, Flowers, Bunny],
     ),
     scene(
         "thinking",
         "idea",
         (24, 12),
         idea,
-        &[Plain, Graduate, Beanie, Golden],
+        &[Plain, Graduate, Beanie, Golden, Beret],
     ),
     scene(
         "thinking",
@@ -75,6 +75,20 @@ pub const SCENES: [Scene; 41] = [
         (16, 12),
         cauldron,
         &[Wizard, Viking, Ghost],
+    ),
+    scene(
+        "thinking",
+        "chess",
+        (24, 15),
+        chess,
+        &[Plain, Crown, Wizard, TopHat],
+    ),
+    scene(
+        "thinking",
+        "domino",
+        (32, 11),
+        domino,
+        &[Plain, Detective, Party],
     ),
     scene(
         "coding",
@@ -109,19 +123,39 @@ pub const SCENES: [Scene; 41] = [
         &[Viking, Knight, Plain],
     ),
     scene(
+        "coding",
+        "painting",
+        (24, 13),
+        painting,
+        &[Beret, Plain, Flowers],
+    ),
+    scene(
+        "coding",
+        "gardening",
+        (32, 12),
+        gardening,
+        &[Bunny, Plain, Frog, Cowboy],
+    ),
+    scene(
         "exploring",
         "magnifier",
         (24, 12),
         magnifier,
         &[Detective, Plain, Dino, Graduate],
     ),
-    scene("exploring", "net", (16, 13), net, &[Flowers, Plain, Cowboy]),
+    scene(
+        "exploring",
+        "net",
+        (16, 13),
+        net,
+        &[Flowers, Plain, Cowboy, Bunny],
+    ),
     scene(
         "exploring",
         "diving",
         (32, 12),
         diving,
-        &[Plain, Golden, Crown],
+        &[Plain, Golden, Crown, Frog],
     ),
     scene(
         "exploring",
@@ -137,6 +171,13 @@ pub const SCENES: [Scene; 41] = [
         (24, 13),
         telescope,
         &[Wizard, Nightcap, Plain, Astronaut],
+    ),
+    scene(
+        "exploring",
+        "submarine",
+        (32, 12),
+        submarine,
+        &[Plain, Pirate, Frog],
     ),
     scene(
         "terminal",
@@ -174,6 +215,13 @@ pub const SCENES: [Scene; 41] = [
         &[Sweatband, Ninja, Dino, Headphones],
     ),
     scene(
+        "terminal",
+        "dj",
+        (16, 12),
+        dj,
+        &[Headphones, Sunglasses, Bunny, Midnight],
+    ),
+    scene(
         "swarm",
         "crowd",
         (8, 14),
@@ -184,6 +232,8 @@ pub const SCENES: [Scene; 41] = [
     scene("swarm", "conga", (24, 11), conga, &[Party]),
     scene("swarm", "pyramid", (16, 13), pyramid, &[Plain, Crown]),
     scene("swarm", "conductor", (16, 13), conductor, &[TopHat, Wizard]),
+    scene("swarm", "rowing", (16, 13), rowing, &[Plain, Viking]),
+    scene("swarm", "tug", (16, 12), tug, &[Plain, Sweatband]),
     scene(
         "waiting",
         "question",
@@ -199,7 +249,7 @@ pub const SCENES: [Scene; 41] = [
         "fishing",
         (24, 15),
         fishing,
-        &[Plain, Beanie, Cowboy, Pirate],
+        &[Plain, Beanie, Cowboy, Pirate, Frog],
     ),
     scene(
         "waiting",
@@ -207,6 +257,13 @@ pub const SCENES: [Scene; 41] = [
         (24, 16),
         hourglass,
         &[Wizard, Plain, Midnight],
+    ),
+    scene(
+        "waiting",
+        "bus",
+        (32, 13),
+        bus,
+        &[Plain, Scarf, Beret, Graduate],
     ),
     scene(
         "reporting",
@@ -238,6 +295,13 @@ pub const SCENES: [Scene; 41] = [
         &[Plain, Crown, Viking],
     ),
     scene(
+        "reporting",
+        "balloon",
+        (32, 13),
+        balloon,
+        &[Plain, Propeller, Sunglasses],
+    ),
+    scene(
         "idle",
         "sleeping",
         (24, 20),
@@ -249,7 +313,7 @@ pub const SCENES: [Scene; 41] = [
         "mug",
         (24, 15),
         mug,
-        &[Plain, Scarf, Beanie, Graduate],
+        &[Plain, Scarf, Beanie, Graduate, Beret],
     ),
     scene(
         "idle",
@@ -266,6 +330,14 @@ pub const SCENES: [Scene; 41] = [
         campfire,
         &[Cowboy, Scarf, Ghost],
     ),
+    scene(
+        "idle",
+        "reading",
+        (24, 16),
+        reading,
+        &[Nightcap, Plain, Bunny, Beret],
+    ),
+    scene("idle", "arcade", (16, 13), arcade, &[Plain, Beanie, Frog]),
 ];
 
 /// The value for this frame, going round.
@@ -517,6 +589,84 @@ fn cauldron(dress: Dress) -> Canvas {
     canvas
 }
 
+/// Mate in one, after some thought.
+fn chess(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let moved = time(dress) - 10;
+    let mated = moved >= 7;
+    let eyes = match moved {
+        ..0 => blink(dress, 6, Look(turn(&[-1, -1, 1, 1], dress.frame / 2), 1)),
+        0..7 => Look(1, 1),
+        _ => Happy,
+    };
+    let lift = if mated { 3 } else { 0 };
+    clawd(&mut canvas, 8, 7, Pose::new(eyes).arms(lift, lift), dress);
+    // The board, seen from the front, on a table.
+    for square in 0..14 {
+        let color = if square % 2 == 0 { 'w' } else { 'K' };
+        canvas.rect(2 + 2 * square, 20, 2, 2, color);
+    }
+    canvas.rect(1, 22, 30, 1, 'T');
+    canvas.rect(3, 23, 2, 4, 't');
+    canvas.rect(27, 23, 2, 4, 't');
+    let pawn = ["###", "###", " # ", "###"];
+    canvas.stamp(2, 16, &pawn, 'W');
+    if moved < 6 {
+        canvas.stamp(21, 16, &pawn, 'P');
+    }
+    if mated {
+        canvas.stamp(26, 17, &["#   #", "#####", "#   #"], 'P');
+    } else {
+        canvas.stamp(26, 15, &["  #  ", " ### ", "  #  ", " ### ", "#####"], 'P');
+    }
+    // The queen never passes in front of his eyes.
+    let (x, lift) = match moved {
+        ..0 => (6, 0),
+        0..7 => (
+            6 + turn(&[0, 2, 5, 8, 11, 13, 14], dress.frame - 10),
+            turn(&[1, 1, 1, 1, 1, 1, 0], dress.frame - 10),
+        ),
+        _ => (20, 0),
+    };
+    let queen = ["# # #", "#####", " ### ", " ### ", "#####"];
+    canvas.stamp(x, 15 - lift, &queen, 'W');
+    canvas
+}
+
+/// One push, and the whole row goes; then it is set up again.
+fn domino(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let time = time(dress);
+    let push = matches!(dress.frame, 6..=8);
+    let eyes = match dress.frame {
+        6..=10 => Look(1, 1),
+        11..=19 => Happy,
+        _ => blink(dress, 3, Look(1, 0)),
+    };
+    clawd(&mut canvas, 0, 14, Pose::new(eyes), dress);
+    if push {
+        canvas.rect(16, 18, 4, 3, dress.hand());
+    }
+    for (n, color) in (0..).zip(['M', 'N', 'O', 'b']) {
+        let base = 20 + 3 * n;
+        // Upright, tipping, and leaning on the next one; the last has nothing to lean on.
+        let fallen = (time - 7 - n).clamp(0, 3);
+        let raised = (time - 21 - 2 * (3 - n)).clamp(0, 3);
+        let (dx, height) = match (fallen - raised, n) {
+            (..=0, _) => (0, 10),
+            (1, _) => (3, 9),
+            (2, _) => (6, 7),
+            (_, 3) => (8, 1),
+            _ => (8, 4),
+        };
+        for wide in 0..2 {
+            let foot = (base + wide, 26);
+            canvas.line(foot, (foot.0 + dx, 27 - height), color);
+        }
+    }
+    canvas
+}
+
 /// Code flies up from the screen.
 fn laptop(dress: Dress) -> Canvas {
     let mut canvas = Canvas::stage();
@@ -686,6 +836,97 @@ fn forging(dress: Dress) -> Canvas {
     canvas.line((19, 19 - lift), (24, 19 - lift), 't');
     canvas.rect(24, 17 - lift, 3, 4, 'S');
     sparks(&mut canvas, 25, 19, dress.frame);
+    canvas
+}
+
+/// A masterpiece in braces.
+fn painting(dress: Dress) -> Canvas {
+    const STROKES: [(i32, i32, char); 16] = [
+        (3, 1, 'M'),
+        (2, 2, 'M'),
+        (2, 3, 'M'),
+        (1, 4, 'M'),
+        (2, 5, 'M'),
+        (2, 6, 'M'),
+        (3, 7, 'M'),
+        (5, 3, 'N'),
+        (5, 5, 'N'),
+        (7, 7, 'B'),
+        (8, 6, 'B'),
+        (8, 5, 'B'),
+        (9, 4, 'B'),
+        (8, 3, 'B'),
+        (8, 2, 'B'),
+        (7, 1, 'B'),
+    ];
+    let mut canvas = Canvas::stage();
+    let done = dress.frame.min(STROKES.len());
+    let finished = done == STROKES.len();
+    canvas.line((22, 9), (20, 26), 't');
+    canvas.line((28, 9), (30, 26), 't');
+    canvas.rect(20, 6, 11, 11, 'T');
+    canvas.rect(21, 7, 9, 9, 'W');
+    canvas.rect(19, 17, 13, 1, 't');
+    for (x, y, color) in STROKES.into_iter().take(done) {
+        canvas.set(20 + x, 7 + y, color);
+    }
+    let (x, y, color) = STROKES[done.min(STROKES.len() - 1)];
+    let lift = if finished { 0 } else { ((8 - y) / 2).max(0) };
+    let eyes = if finished {
+        Happy
+    } else {
+        blink(dress, 11, Look(1, i32::from(y > 4) - 1))
+    };
+    clawd(&mut canvas, 0, 14, Pose::new(eyes).arms(0, lift), dress);
+    if finished {
+        canvas.line((18, 19), (20, 22), 't');
+        canvas.rect(20, 22, 2, 2, 'B');
+    } else {
+        canvas.line((17, 19 - lift), (19 + x, 8 + y), 'o');
+        canvas.set(20 + x, 7 + y, color);
+    }
+    canvas
+}
+
+/// What is watered grows.
+fn gardening(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let time = time(dress);
+    let pours = (3..20).contains(&time);
+    let eyes = if time >= 22 {
+        Happy
+    } else {
+        blink(dress, 9, Look(1, i32::from(pours)))
+    };
+    clawd(&mut canvas, 0, 14, Pose::new(eyes).arms(0, 2), dress);
+    canvas.rect(19, 25, 12, 2, 't');
+    for x in [20, 23, 27, 30] {
+        canvas.set(x, 25, 'o');
+    }
+    for (n, (x, petal)) in (0..).zip([(21, 'N'), (25, 'Y'), (29, 'p')]) {
+        let height = ((time - 4 - 2 * n) / 2).clamp(1, 6 + n % 2);
+        canvas.rect(x, 25 - height, 1, height, 'G');
+        if height > 2 {
+            canvas.set(x - 1, 23, 'G');
+            canvas.set(x + 1, 22, 'G');
+        }
+        if time >= 19 + 2 * n {
+            canvas.stamp(x - 1, 23 - height, &[" # ", "# #", " # "], petal);
+            canvas.set(x, 24 - height, 'O');
+        }
+    }
+    let tip = i32::from(pours);
+    if time < 21 {
+        canvas.rect(18, 13, 5, 4, 'b');
+        canvas.rect(18, 13, 5, 1, 'B');
+        canvas.stamp(19, 11, &["###", "# #"], 'B');
+        canvas.line((23, 15), (25, 13 + 2 * tip), 'B');
+    }
+    if pours {
+        for (n, x) in (0..).zip([25, 27, 26]) {
+            canvas.rect(x, 16 + (time * 2 + 3 * n) % 6, 1, 1, 'b');
+        }
+    }
     canvas
 }
 
@@ -913,6 +1154,56 @@ fn telescope(dress: Dress) -> Canvas {
     canvas
 }
 
+/// Behind thick glass.
+fn submarine(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::backdrop('n', 'n');
+    let time = time(dress);
+    let bob = turn(&[0, 0, 0, 0, 1, 1, 1, 1], dress.frame / 2);
+    let look = turn(&[0, 1, 1, 0, 0, -1, -1, 0], dress.frame / 4);
+    canvas.flood(0, 28, 32, 4, 'T');
+    for (x, height) in [(2, 4), (5, 3), (28, 5)] {
+        for row in 0..height {
+            canvas.set(x + (row + time / 4) % 2, 28 - row, 'G');
+        }
+    }
+    let fish = 36 - time * 5 / 4;
+    canvas.art(fish, 27, &[" OO  O", "OeOOO ", " OO  O"]);
+    clawd(
+        &mut canvas,
+        8,
+        11 + bob,
+        Pose::new(blink(dress, 13, Look(look, 0))),
+        dress,
+    );
+    // The hull goes around the window.
+    let hull = [
+        8, 11, 13, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 14, 14, 13, 11, 8,
+    ];
+    let window = [0, 0, 5, 7, 8, 9, 9, 9, 9, 9, 9, 9, 9, 8, 7, 5, 0, 0];
+    for (row, (hull, window)) in (6 + bob..).zip(hull.into_iter().zip(window)) {
+        for x in -hull..hull {
+            let from_window = if x < 0 { -x - window } else { x + 1 - window };
+            if from_window > 0 {
+                let color = match from_window {
+                    1 | 2 if window > 0 => 'y',
+                    _ if row > 19 + bob => 'y',
+                    _ => 'Y',
+                };
+                canvas.set(16 + x, row, color);
+            }
+        }
+    }
+    canvas.rect(15, 2 + bob, 2, 4, 'y');
+    canvas.rect(16, 1 + bob, 4, 2, 'y');
+    canvas.set(19, 1 + bob, 'b');
+    canvas.stamp(9, 10 + bob, &["  #", " # ", "#  "], 'b');
+    for n in 0..3 {
+        let rise = (time + 5 * n) % 16;
+        canvas.rect(25 + rise % 3 / 2, 8 - rise, 1 + n % 2, 1 + n % 2, 'b');
+    }
+    canvas
+}
+
 /// A console above him fills up line by line.
 fn console(dress: Dress) -> Canvas {
     let mut canvas = Canvas::stage();
@@ -1081,6 +1372,45 @@ fn treadmill(dress: Dress) -> Canvas {
     canvas
 }
 
+/// Two turntables and a crowd to please.
+fn dj(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::backdrop('1', '4');
+    let time = time(dress);
+    let beam = turn(&[0, 1, 2, 1], dress.frame / 4);
+    for row in 0..18 {
+        canvas.flood(2 + beam + row / 5, row, 3 + row / 4, 1, '2');
+        canvas.flood(27 - beam - row / 2, row, 3 + row / 4, 1, '3');
+    }
+    let nod = i32::from(dress.frame % 4 < 2);
+    clawd(
+        &mut canvas,
+        8,
+        7 + nod,
+        Pose::new(if dress.frame < 8 { Closed } else { Look(0, 1) }).arms(0, 6 * (1 - nod)),
+        dress,
+    );
+    canvas.rect(2, 18, 28, 2, 'S');
+    canvas.rect(3, 20, 26, 7, 's');
+    // The records, seen from above and tilted a little.
+    for (x, way) in [(3, 1), (21, -1)] {
+        canvas.art(x, 16, &["  KKKK  ", " KKKKKK ", "KKKRRKKK", " KKKKKK "]);
+        let shine = turn(&[1, 3, 6, 4], dress.frame.div_ceil(2));
+        let shine = if way > 0 { shine } else { 7 - shine };
+        canvas.set(x + shine, 17 + i32::from(shine % 2 == 0), 'S');
+    }
+    canvas.rect(5 + nod, 15, 3, 2, dress.hand());
+    for (n, color) in (0..).zip(['M', 'M', 'Y', 'O', 'N', 'O', 'Y', 'M']) {
+        let level = turn(&[1, 4, 2, 5, 3, 1, 4, 2], dress.frame + 3 * n);
+        let at = i32::try_from(n).unwrap_or_default();
+        canvas.rect(5 + 3 * at, 26 - level, 2, level, color);
+    }
+    for (n, (x, color)) in (0..).zip([(3, 'M'), (28, 'N')]) {
+        let y = 11 - (time + 8 * n) % 16;
+        canvas.stamp(x, y, &[" #", " #", "##"], color);
+    }
+    canvas
+}
+
 /// Five of them, each at his own pace.
 fn crowd(dress: Dress) -> Canvas {
     let mut canvas = Canvas::stage();
@@ -1220,6 +1550,113 @@ fn conductor(dress: Dress) -> Canvas {
     canvas
 }
 
+/// Stroke, stroke.
+fn rowing(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::backdrop('1', 'D');
+    let time = time(dress);
+    let viking = dress.outfit == Viking;
+    canvas.art(4, 2, &[" www ", "wwwww", "wwwww", "wwwww", " www "]);
+    canvas.flood(0, 22, 32, 10, 'D');
+    let pull = turn(&[0, 1, 2, 2, 1, 0, -1, -1], dress.frame);
+    let bob = turn(&[0, 0, 0, 0, 1, 1, 1, 1], dress.frame);
+    for n in 0..3 {
+        small_clawd(
+            &mut canvas,
+            2 + 8 * n - pull.min(1),
+            13 + bob,
+            'C',
+            0,
+            if viking { 'S' } else { ' ' },
+        );
+        if viking {
+            for horn in [1, 7] {
+                canvas.set(2 + 8 * n - pull.min(1) + horn, 11 + bob, 'w');
+            }
+        }
+    }
+    // The hull hides their legs.
+    for (row, (from, to)) in (18..).zip([(1, 29), (1, 29), (2, 28), (3, 27), (5, 25)]) {
+        let color = if row == 18 { 'T' } else { 't' };
+        canvas.rect(from, row + bob, to - from, 1, color);
+    }
+    if viking {
+        canvas.art(
+            27,
+            9 + bob,
+            &[
+                " GG ", "GeGG", "GGGG", "GG  ", "GG  ", "GG  ", "GGG ", " GG ", " GG ",
+            ],
+        );
+        for (n, color) in (0..).zip(['R', 'Y', 'b']) {
+            canvas.stamp(
+                4 + 8 * n,
+                18 + bob,
+                &[" ## ", "####", "####", " ## "],
+                color,
+            );
+            canvas.rect(5 + 8 * n, 19 + bob, 2, 2, 'S');
+        }
+    }
+    let dip = turn(&[2, 2, 2, 1, 0, -1, 0, 1], dress.frame);
+    for n in 0..3 {
+        let grip = (9 + 8 * n - pull, 17 + bob);
+        let blade = (9 + 8 * n + 3 * pull - 1, 23 + dip);
+        canvas.line(grip, blade, 'w');
+        canvas.rect(blade.0 - 1, blade.1, 3, 2, 'O');
+        if dip == 2 {
+            canvas.set(blade.0 - 2, 23, 'W');
+            canvas.set(blade.0 + 2, 23, 'W');
+        }
+    }
+    for n in 0..6 {
+        let row = 24 + 3 * (n % 2);
+        canvas.flood((n * 8 - time + 32) % 40 - 6, row, 4, 1, 'b');
+    }
+    canvas
+}
+
+/// Both sides are sure of it.
+fn tug(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let shift = turn(
+        &[0, 0, 1, 1, 1, 0, 0, 0, 0, -1, -1, -1, -1, 0, 0, 0],
+        dress.frame,
+    );
+    let (left, right) = if dress.outfit == Sweatband {
+        ('B', 'R')
+    } else {
+        (' ', ' ')
+    };
+    // The judge.
+    canvas.rect(11, 14, 10, 13, 's');
+    canvas.rect(11, 14, 10, 1, 'S');
+    small_clawd(&mut canvas, 11, 8, 'O', 0, 'K');
+    let (x, y) = if shift < 0 { (9, 5) } else { (20, 5) };
+    canvas.rect(if shift < 0 { 11 } else { 20 }, 5, 1, 6, 'w');
+    canvas.rect(
+        if shift < 0 { x - 1 } else { x + 1 },
+        y,
+        3,
+        3,
+        if shift < 0 { 'b' } else { 'N' },
+    );
+    for (n, (x, color, cap)) in (0..).zip([
+        (-1, 'C', left),
+        (7, 'C', left),
+        (16, 'f', right),
+        (24, 'f', right),
+    ]) {
+        let strain = i32::from((dress.frame / 2 + n).is_multiple_of(2));
+        small_clawd(&mut canvas, x + shift, 21, color, strain, cap);
+    }
+    canvas.rect(0, 24, 32, 1, 'T');
+    for x in (0..32).step_by(3) {
+        canvas.set((x + shift + 32) % 32, 24, 'o');
+    }
+    canvas.rect(15 + shift, 24, 2, 3, 'R');
+    canvas
+}
+
 /// A raised arm and a question.
 fn question(dress: Dress) -> Canvas {
     let mut canvas = Canvas::stage();
@@ -1336,6 +1773,61 @@ fn hourglass(dress: Dress) -> Canvas {
     }
     canvas.rect(25, 17, 1, 9, 'Y');
     canvas.rect(25, 18, 1, 1, 'Y');
+    canvas
+}
+
+/// It never stops here.
+fn bus(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let time = time(dress);
+    let drive = 34 - 5 * (time - 12);
+    if (12..26).contains(&time) {
+        canvas.rect(drive, 8, 30, 17, 'R');
+        canvas.rect(drive, 8, 30, 1, 'N');
+        canvas.rect(drive, 19, 30, 2, 'w');
+        for n in 0..4 {
+            canvas.rect(drive + 2 + 7 * n, 10, 5, 6, 'b');
+            canvas.set(drive + 3 + 7 * n, 11, 'W');
+        }
+        for wheel in [4, 21] {
+            canvas.stamp(
+                drive + wheel,
+                22,
+                &[" ### ", "#####", "#####", "#####", " ### "],
+                'd',
+            );
+            canvas.rect(drive + wheel + 2, 24, 1, 1, 'S');
+        }
+        canvas.rect(drive, 21, 1, 2, 'Y');
+    }
+    canvas.rect(27, 4, 1, 23, 'S');
+    canvas.rect(24, 3, 7, 8, 'B');
+    canvas.art(25, 4, &["WWWWW", "WbWbW", "WWWWW", "K   K"]);
+    canvas.rect(25, 9, 5, 1, 'b');
+    canvas.rect(1, 21, 21, 2, 't');
+    canvas.rect(3, 23, 2, 4, 's');
+    canvas.rect(18, 23, 2, 4, 's');
+    let eyes = match time {
+        0..=11 => blink(dress, 4, Look(1, 0)),
+        12..=13 => Look(1, 0),
+        14..=17 => Look(0, 0),
+        18..=23 => Look(-1, 0),
+        24..=28 => Closed,
+        _ => Look(0, 1),
+    };
+    let arms = match time {
+        14..=17 => (0, 5),
+        18..=22 => (4, 2),
+        _ => (0, 0),
+    };
+    let kick = if time < 12 { 1 + time / 2 % 2 } else { 0 };
+    clawd(
+        &mut canvas,
+        4,
+        12,
+        Pose::new(eyes).arms(arms.0, arms.1).step(kick),
+        dress,
+    );
     canvas
 }
 
@@ -1518,6 +2010,47 @@ fn fireworks(dress: Dress) -> Canvas {
     canvas
 }
 
+/// Up, up and away.
+fn balloon(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::backdrop('D', 'D');
+    let time = time(dress);
+    for (n, x) in (0..).zip([-3, 24, 1, 26]) {
+        let y = (time + 8 * n) % 32 - 1;
+        canvas.flood(x + 2, y, 5, 1, 'W');
+        canvas.flood(x, y + 1, 9, 2, 'w');
+    }
+    let sway = turn(&[0, 0, 1, 1, 0, 0, -1, -1], dress.frame / 4);
+    for (row, half) in (0..).zip([14_i32, 14, 14, 13, 12, 10, 8, 6]) {
+        for x in -half..half {
+            let stripe = (x + 30) * 7 / (2 * half) + 10;
+            let color = ['R', 'w', 'O'][usize::try_from(stripe.rem_euclid(3)).unwrap_or_default()];
+            canvas.set(16 + x + sway, row, color);
+        }
+    }
+    canvas.line((10 + sway, 8), (6 + sway, 23), 'T');
+    canvas.line((21 + sway, 8), (25 + sway, 23), 'T');
+    let burns = dress.frame % 8 < 4;
+    if burns {
+        canvas.rect(15 + sway, 8, 2, 2 - time % 2, 'Y');
+    }
+    let wave = turn(&[4, 6, 7, 6], dress.frame / 2);
+    clawd(
+        &mut canvas,
+        8 + sway,
+        15,
+        Pose::new(Happy).arms(0, wave),
+        dress,
+    );
+    canvas.rect(5 + sway, 22, 22, 1, 'T');
+    for row in 0..6 {
+        for x in 0..20 - 2 * (row / 3) {
+            let color = if (x + row) % 3 == 0 { 't' } else { 'T' };
+            canvas.set(6 + row / 3 + x + sway, 23 + row, color);
+        }
+    }
+    canvas
+}
+
 /// Asleep, breathing.
 fn sleeping(dress: Dress) -> Canvas {
     let mut canvas = Canvas::stage();
@@ -1664,5 +2197,83 @@ fn campfire(dress: Dress) -> Canvas {
     }
     canvas.line((19, 19), (24, 17), 't');
     canvas.rect(24, 16, 3, 2, 'w');
+    canvas
+}
+
+/// One more chapter.
+fn reading(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let turns = matches!(dress.frame, 10..=13);
+    canvas.rect(5, 6, 20, 21, 'm');
+    canvas.rect(6, 5, 18, 1, 'm');
+    // Under the lamp.
+    canvas.rect(29, 8, 1, 18, 'S');
+    canvas.rect(27, 26, 5, 1, 'S');
+    canvas.art(26, 4, &["  YYY ", " YYYYY", "YYYYYY", "wwwwww"]);
+    let look = turn(&[-1, -1, 0, 0, 1, 1], dress.frame / 2);
+    let eyes = if turns {
+        Look(0, 1)
+    } else {
+        blink(dress, 18, Look(look, 1))
+    };
+    clawd(&mut canvas, 7, 10, Pose::new(eyes), dress);
+    canvas.rect(2, 18, 4, 9, 'M');
+    canvas.rect(24, 18, 4, 9, 'M');
+    canvas.rect(7, 18, 16, 8, 'B');
+    canvas.rect(8, 17, 7, 1, 'w');
+    canvas.rect(15, 17, 7, 1, 'w');
+    canvas.rect(14, 18, 2, 8, 'n');
+    canvas.rect(17, 20, 4, 1, 'Y');
+    canvas.rect(17, 22, 3, 1, 'Y');
+    if turns {
+        let page = turn(&[5, 2, -2, -5], dress.frame - 10);
+        canvas.line((15, 17), (15 + page, 14), 'W');
+        canvas.line((14, 17), (14 + page, 14), 'w');
+    }
+    canvas.rect(5, 20, 3, 3, dress.hand());
+    canvas.rect(22, 20, 3, 3, dress.hand());
+    canvas
+}
+
+/// Insert coin.
+fn arcade(dress: Dress) -> Canvas {
+    let mut canvas = Canvas::stage();
+    let time = time(dress);
+    let stick = turn(&[0, 1, 1, 0, 0, -1, -1, 0], dress.frame);
+    let hit = matches!(dress.frame, 11..=13);
+    let eyes = if hit { Happy } else { Look(1, 0) };
+    clawd(
+        &mut canvas,
+        0,
+        14,
+        Pose::new(eyes).arms(if hit { 4 } else { 0 }, 1),
+        dress,
+    );
+    canvas.rect(20, 3, 11, 24, 'P');
+    canvas.rect(20, 3, 11, 3, if time % 4 < 2 { 'Y' } else { 'O' });
+    canvas.stamp(22, 4, &["# ## # "], 'r');
+    canvas.rect(21, 7, 9, 10, 'd');
+    let march = turn(&[0, 0, 1, 1], dress.frame);
+    for (n, (x, y)) in (0..).zip([(22, 8), (26, 8), (22, 11), (26, 11)]) {
+        if !(n == 3 && dress.frame >= 11) {
+            canvas.stamp(x + march, y, &["# #", "###"], if n < 2 { 'N' } else { 'M' });
+        }
+    }
+    if hit {
+        canvas.stamp(26, 10, &["# #", " # ", "# #"], 'Y');
+    }
+    let ship = 25 + stick;
+    canvas.stamp(ship - 1, 15, &[" # ", "###"], 'b');
+    if (6..11).contains(&time) {
+        canvas.rect(27, 14 - (time - 6) / 2, 1, 1, 'W');
+    }
+    canvas.rect(18, 18, 13, 2, 'S');
+    canvas.line((20, 17), (20 + stick, 15), 'K');
+    canvas.rect(19 + stick, 14, 2, 2, 'R');
+    canvas.set(26, 18, 'R');
+    canvas.set(28, 18, 'Y');
+    canvas.rect(23, 22, 5, 3, 'p');
+    canvas.rect(25, 23, 1, 1, 'd');
+    canvas.rect(17, 16, 3, 3, dress.hand());
     canvas
 }

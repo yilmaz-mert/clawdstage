@@ -33,6 +33,9 @@ pub enum Outfit {
     Propeller,
     Ninja,
     Viking,
+    Beret,
+    Bunny,
+    Frog,
     /// Not clothes but another coat of paint.
     Golden,
     Midnight,
@@ -511,6 +514,62 @@ fn wear(canvas: &mut Canvas, x: i32, y: i32, dress: Dress) {
                 "   yyyyyyyyyyyyyy   ",
             ],
         ),
+        Outfit::Beret => hat(
+            canvas,
+            x,
+            y,
+            0,
+            &[
+                "         rr     ",
+                "    RRRRRRRRR   ",
+                "  RRNRRRRRRRRRR ",
+                " RRRRRRRRRRRRRRr",
+                "   rrrrrrrrrrr  ",
+            ],
+        ),
+        Outfit::Bunny => {
+            // One ear listens to something else for a moment.
+            let ears: &[&str] = if dress.frame % 8 < 5 {
+                &[
+                    "   WW      WW   ",
+                    "  WNNW    WNNW  ",
+                    "  WNNW    WNNW  ",
+                    "  WNNW    WNNW  ",
+                    "  WNNW    WNNW  ",
+                    "   WWWWWWWWWW   ",
+                ]
+            } else {
+                &[
+                    "   WW           ",
+                    "  WNNW          ",
+                    "  WNNW     WWWW ",
+                    "  WNNW    WNNNNW",
+                    "  WNNW    WNWWW ",
+                    "   WWWWWWWWWW   ",
+                ]
+            };
+            hat(canvas, x, y, 0, ears);
+            canvas.rect(x + 7, y + 6, 2, 1, 'N');
+            canvas.rect(x + 16, y + 8, 2, 2, 'W');
+        }
+        Outfit::Frog => {
+            hat(
+                canvas,
+                x,
+                y,
+                1,
+                &[
+                    "  GGG      GGG  ",
+                    " GWWWG    GWWWG ",
+                    " GWeWG    GWeWG ",
+                    " GGGGGGGGGGGGGG ",
+                    "GGGGGGGGGGGGGGGG",
+                    "GgggggggggggggGG",
+                ],
+            );
+            canvas.rect(x + 1, y + 6, 2, 1, 'N');
+            canvas.rect(x + 13, y + 6, 2, 1, 'N');
+        }
     }
 }
 

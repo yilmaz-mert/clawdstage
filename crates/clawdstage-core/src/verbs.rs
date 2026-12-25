@@ -305,6 +305,23 @@ const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "thinking-chess",
+        &[
+            "Thinking three moves ahead",
+            "Pondering a gambit",
+            "Moving the queen",
+            "Check, and nearly mate",
+        ],
+    ),
+    (
+        "thinking-domino",
+        &[
+            "Setting up the dominoes",
+            "Giving it a little push",
+            "One thing leads to another",
+        ],
+    ),
+    (
         "coding-laptop",
         &[
             "Typing furiously",
@@ -347,6 +364,24 @@ const PHRASES: &[(&str, &[&str])] = &[
             "Hammering it out",
             "Striking while it's hot",
             "Bending it into shape",
+        ],
+    ),
+    (
+        "coding-painting",
+        &[
+            "Painting with braces",
+            "Adding a splash of colour",
+            "Working on a masterpiece",
+            "Stepping back to look",
+        ],
+    ),
+    (
+        "coding-gardening",
+        &[
+            "Watering the seedlings",
+            "Growing a feature",
+            "Pulling out the weeds",
+            "Watching it bloom",
         ],
     ),
     (
@@ -404,6 +439,15 @@ const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "exploring-submarine",
+        &[
+            "Diving in a submarine",
+            "Twenty thousand lines deep",
+            "Peering through the porthole",
+            "Up periscope",
+        ],
+    ),
+    (
         "terminal-console",
         &[
             "Feeding the console",
@@ -446,6 +490,15 @@ const PHRASES: &[(&str, &[&str])] = &[
             "Going the distance",
             "Picking up the pace",
             "Running in place",
+        ],
+    ),
+    (
+        "terminal-dj",
+        &[
+            "Spinning the records",
+            "Dropping the beat",
+            "Mixing up a build",
+            "Turning it up",
         ],
     ),
     (
@@ -492,6 +545,18 @@ const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "swarm-rowing",
+        &[
+            "All in the same boat",
+            "Rowing in time",
+            "Stroke, stroke, stroke",
+        ],
+    ),
+    (
+        "swarm-tug",
+        &["Pulling together", "Heave-ho", "Pulling some strings"],
+    ),
+    (
         "waiting-question",
         &[
             "Has a question",
@@ -520,6 +585,14 @@ const PHRASES: &[(&str, &[&str])] = &[
     (
         "waiting-hourglass",
         &["Watching the sand", "Waiting for your call", "Your move"],
+    ),
+    (
+        "waiting-bus",
+        &[
+            "Waiting for the bus",
+            "Was that the right one?",
+            "The next one, surely",
+        ],
     ),
     (
         "reporting-report",
@@ -555,6 +628,14 @@ const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "reporting-balloon",
+        &[
+            "Up, up and away",
+            "Floating on success",
+            "Enjoying the view",
+        ],
+    ),
+    (
         "idle-sleeping",
         &[
             "Having a nap",
@@ -582,6 +663,18 @@ const PHRASES: &[(&str, &[&str])] = &[
             "Sitting by the fire",
             "Telling ghost stories",
         ],
+    ),
+    (
+        "idle-reading",
+        &[
+            "One more chapter",
+            "Curled up with a book",
+            "Lost in a good story",
+        ],
+    ),
+    (
+        "idle-arcade",
+        &["Going for the high score", "Insert coin", "One last game"],
     ),
 ];
 

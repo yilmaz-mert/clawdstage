@@ -17,7 +17,7 @@ Shows what your coding agent is doing as an animated Discord Rich Presence card.
   </tr>
 </table>
 
-Clawd has 41 scenes and a wardrobe, 155 pictures in all. One is picked at random whenever the activity changes, with words to match: `Consulting the duck… ✻`, `Knitting functions… ✽`.
+Clawd has 53 scenes and a wardrobe, 200 pictures in all. One is picked at random whenever the activity changes, with words to match: `Consulting the duck… ✻`, `Knitting functions… ✽`.
 
 **Status: early development.** There is a program to download, but no installer yet.
 
