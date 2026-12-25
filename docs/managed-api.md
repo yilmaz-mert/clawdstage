@@ -6,6 +6,45 @@ How another program, such as Vanta Deck, runs ClawdStage in the background and t
 
 Every [release](https://github.com/yilmaz-mert/clawdstage/releases) holds the program and, in `SHA256SUMS.txt`, its checksum. If you pass the program on, pass on `THIRD-PARTY-LICENSES.txt` and `RUST-STANDARD-LIBRARY-LICENSES.html` from the same release (from v0.0.2 on) and ClawdStage's own [LICENSE](../LICENSE) with it.
 
+From v0.0.5 on every release also holds `clawdstage.json`, which describes its files, and `clawdstage.json.sig`, a signature of it. Those of the newest release are always at
+
+```text
+https://github.com/yilmaz-mert/clawdstage/releases/latest/download/clawdstage.json
+https://github.com/yilmaz-mert/clawdstage/releases/latest/download/clawdstage.json.sig
+```
+
+```json
+{
+  "contract": 1,
+  "version": "0.0.5",
+  "assets": "https://cdn.jsdelivr.net/gh/yilmaz-mert/clawdstage@assets-v0.2.0/assets/v1/",
+  "program": {
+    "name": "clawdstage-cli.exe",
+    "url": "https://github.com/yilmaz-mert/clawdstage/releases/download/v0.0.5/clawdstage-cli-x86_64-pc-windows-msvc.exe",
+    "sha256": "<64 lower-case hex digits>",
+    "size": 3442688
+  },
+  "licences": [
+    { "name": "THIRD-PARTY-LICENSES.txt", "url": "…/v0.0.5/THIRD-PARTY-LICENSES.txt", "sha256": "…", "size": 130618 },
+    { "name": "RUST-STANDARD-LIBRARY-LICENSES.html", "url": "…/v0.0.5/RUST-STANDARD-LIBRARY-LICENSES.html", "sha256": "…", "size": 425651 }
+  ]
+}
+```
+
+- `contract` is the number of the way described in this document: the commands, the greeting, the end, the API. Now `contract` is 1. It goes up only with a change that breaks a program written for the number before; a new field or a new setting does not. Do not run a version with a number you do not know.
+- `version` is always plain `x.y.z`, never a pre-release.
+- `assets` is the folder of the card's pictures, with a slash at the end. Its tag is `assets-v` and a version, and the folder in it is `assets/v1/`.
+- The names, and the order of the licences, do not change. Every `url` is in `releases/download/v<version>/` of this repository.
+- `clawdstage.json` is smaller than 16 KiB, and each file smaller than 32 MiB.
+- Ignore fields that you do not know.
+
+Check the signature before you believe a word of the file, and the size and checksum of each file before you use it:
+
+1. The public key is [release.pub](../release.pub). Build it into your program; do not download it.
+2. Both it and the signature are in the form Tauri uses: the text of [minisign](https://jedisct1.github.io/minisign/), in base64 once more. Decode them, and any minisign library can verify `clawdstage.json` with them. The signature is one of the prehashed kind (`ED`).
+3. The trusted comment of the signature names the file and the version it was made for (`file:clawdstage.json`, `version:0.0.5`).
+4. An older release has a valid signature too: do not go back to a lower version because somebody offers it.
+
 ## Start
 
 ```text
