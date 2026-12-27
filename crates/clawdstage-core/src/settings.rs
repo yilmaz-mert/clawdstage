@@ -16,7 +16,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 
-use crate::{AppError, AppResult, discord::ActivityType, identity, paths};
+use crate::{
+    AppError, AppResult,
+    discord::{ActivityType, Button},
+    identity, paths,
+};
 
 /// Below Windows' range for outgoing connections (49152 and up), which could occupy it by chance.
 pub const DEFAULT_PORT: u16 = 47_650;
@@ -30,7 +34,7 @@ pub enum Language {
 }
 
 /// Every name in the file that means something to this version.
-const KNOWN: [&str; 14] = [
+const KNOWN: [&str; 18] = [
     "showProject",
     "showFolder",
     "showFile",
@@ -45,6 +49,10 @@ const KNOWN: [&str; 14] = [
     "language",
     "discordClientId",
     "hideIdleMinutes",
+    "clawdstageButton",
+    "customButton",
+    "customButtonLabel",
+    "customButtonUrl",
 ];
 
 /// Those that publish more about the work when they are missing.
@@ -87,6 +95,22 @@ pub struct Settings {
     /// then: versions up to 0.0.3 do not start with a name they do not know.
     #[serde(skip_serializing_if = "is_zero")]
     pub hide_idle_minutes: u32,
+    /// A link to ClawdStage under the card. Left out of the file while it is off, like the next three.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clawdstage_button: bool,
+    /// A link of the user's own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub custom_button: bool,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "text_or_none"
+    )]
+    pub custom_button_label: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "text_or_none"
+    )]
+    pub custom_button_url: Option<String>,
     /// What a later version has written, for [`Settings::save`] to put back. Skipped here, so that it does
     /// not get into the answers of the API. The values are never logged.
     #[serde(skip)]
@@ -161,6 +185,10 @@ impl Default for Settings {
             language: None,
             discord_client_id: None,
             hide_idle_minutes: 0,
+            clawdstage_button: false,
+            custom_button: false,
+            custom_button_label: None,
+            custom_button_url: None,
             unknown: Map::new(),
         }
     }
@@ -214,10 +242,38 @@ impl Settings {
         if let Some(entry) = self.stealth.iter().find(|entry| !can_match(entry)) {
             return Err(AppError::NothingToHide(entry.clone()));
         }
-        match &self.discord_client_id {
-            Some(id) if !is_snowflake(id) => Err(AppError::BadApplicationId(id.clone())),
-            _ => Ok(()),
+        if let Some(id) = &self.discord_client_id
+            && !is_snowflake(id)
+        {
+            return Err(AppError::BadApplicationId(id.clone()));
         }
+        let (label, url) = (&self.custom_button_label, &self.custom_button_url);
+        let is_complete = label.is_some() && url.is_some();
+        if (self.custom_button && !is_complete)
+            || label.as_deref().is_some_and(|text| !Button::is_label(text))
+            || url.as_deref().is_some_and(|url| !Button::is_link(url))
+        {
+            return Err(AppError::BadButton);
+        }
+        Ok(())
+    }
+
+    /// The links under the card, which are the same on every card.
+    pub fn buttons(&self) -> Vec<Button> {
+        let project = self
+            .clawdstage_button
+            .then_some((identity::APP_NAME, identity::PROJECT_URL));
+        let own = self
+            .custom_button_label
+            .as_deref()
+            .zip(self.custom_button_url.as_deref())
+            .filter(|_| self.custom_button);
+        [project, own]
+            .into_iter()
+            .flatten()
+            // Those that are not good have been refused by `check`.
+            .filter_map(|(label, url)| Button::new(label, url).ok())
+            .collect()
     }
 
     /// The application whose card is shown.
@@ -267,10 +323,12 @@ impl Settings {
             .into_iter()
             .zip(shown(self))
             .any(|(old, new)| old && !new);
-        less || self
-            .stealth
-            .iter()
-            .any(|entry| !old.stealth.contains(entry))
+        let buttons = self.buttons();
+        less || old.buttons().iter().any(|old| !buttons.contains(old))
+            || self
+                .stealth
+                .iter()
+                .any(|entry| !old.stealth.contains(entry))
     }
 
     pub fn hide(&mut self, entry: &str) -> AppResult<()> {
@@ -554,6 +612,10 @@ mod tests {
             language: Some(Language::En),
             discord_client_id: Some(String::new()),
             hide_idle_minutes: 1,
+            clawdstage_button: true,
+            custom_button: true,
+            custom_button_label: Some(String::new()),
+            custom_button_url: Some(String::new()),
             unknown: Map::new(),
         })?;
         let names: Vec<&String> = all.as_object().into_iter().flat_map(Map::keys).collect();
@@ -775,6 +837,90 @@ mod tests {
                 "{bad}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn there_is_no_button_until_the_user_wants_one() -> AppResult<()> {
+        let with = |json: &str| Settings::default().with(serde_json::from_str(json)?);
+        let project = Button::new("ClawdStage", "https://github.com/yilmaz-mert/clawdstage")?;
+        let own = Button::new("GitHub", "https://github.com/me")?;
+        assert_eq!(Settings::default().buttons(), []);
+        // Older versions could not read a file that names them.
+        let plain = serde_json::to_string(&Settings::default())?;
+        assert!(!plain.contains("utton"), "{plain}");
+
+        assert_eq!(
+            with(r#"{"clawdstageButton":true}"#)?.buttons(),
+            std::slice::from_ref(&project)
+        );
+        let both = with(
+            r#"{"clawdstageButton":true,"customButton":true,"customButtonLabel":" GitHub ","customButtonUrl":" https://github.com/me "}"#,
+        )?;
+        assert_eq!(both.buttons(), [project, own.clone()]);
+        let one = both.with(serde_json::from_str(r#"{"clawdstageButton":false}"#)?)?;
+        assert_eq!(one.buttons(), [own]);
+        // Switched off, the text and the address stay for the next time.
+        let off = one.with(serde_json::from_str(r#"{"customButton":false}"#)?)?;
+        assert_eq!(off.buttons(), []);
+        assert_eq!(off.custom_button_label.as_deref(), Some("GitHub"));
+        let none = off.with(serde_json::from_str(
+            r#"{"customButtonLabel":"","customButtonUrl":null}"#,
+        )?)?;
+        assert_eq!(none, Settings::default());
+
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        both.save(&file)?;
+        assert_eq!(Settings::load(&file)?, both);
+        Ok(())
+    }
+
+    #[test]
+    fn a_button_that_could_not_be_shown_is_an_error() -> AppResult<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("settings.json");
+        for bad in [
+            r#"{"customButton":true}"#,
+            r#"{"customButton":true,"customButtonLabel":"GitHub"}"#,
+            r#"{"customButton":true,"customButtonLabel":"  ","customButtonUrl":"https://github.com"}"#,
+            r#"{"customButton":true,"customButtonUrl":"https://github.com"}"#,
+            r#"{"customButton":true,"customButtonLabel":"GitHub","customButtonUrl":"http://github.com"}"#,
+            // Also while it is off: switching it on has to work.
+            r#"{"customButtonLabel":"x"}"#,
+            r#"{"customButtonLabel":"123456789012345678901234567890123"}"#,
+            r#"{"customButtonUrl":"javascript:alert(1)"}"#,
+        ] {
+            let result = Settings::default().with(serde_json::from_str(bad)?);
+            assert!(matches!(result, Err(AppError::BadButton)), "{bad}");
+            fs::write(&file, bad)?;
+            assert!(Settings::load(&file).is_err(), "{bad}");
+        }
+        for bad in [r#"{"customButton":"yes"}"#, r#"{"customButtonUrl":1}"#] {
+            assert!(
+                Settings::default()
+                    .with(serde_json::from_str(bad)?)
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The card with the old link does not wait for its turn to go.
+    #[test]
+    fn a_button_that_goes_or_changes_is_taken_back() -> AppResult<()> {
+        let none = Settings::default();
+        let one = none.with(serde_json::from_str(
+            r#"{"customButton":true,"customButtonLabel":"GitHub","customButtonUrl":"https://github.com/me"}"#,
+        )?)?;
+        let other = one.with(serde_json::from_str(
+            r#"{"customButtonUrl":"https://github.com/other"}"#,
+        )?)?;
+        let more = one.with(serde_json::from_str(r#"{"clawdstageButton":true}"#)?)?;
+        assert!(none.takes_back_from(&one) && other.takes_back_from(&one));
+        assert!(one.takes_back_from(&more));
+        assert!(!one.takes_back_from(&none) && !more.takes_back_from(&one));
         Ok(())
     }
 

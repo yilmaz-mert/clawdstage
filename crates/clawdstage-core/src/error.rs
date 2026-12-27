@@ -32,6 +32,12 @@ pub enum AppError {
     #[error("\"{0}\" is not a Discord application ID; it has 17 to 20 digits")]
     BadApplicationId(String),
 
+    /// Without what was given: it may be nobody's business.
+    #[error(
+        "a button needs a text of 2 to 32 characters and a complete https:// address of at most 512"
+    )]
+    BadButton,
+
     #[error("{0}")]
     InvalidInput(String),
 }

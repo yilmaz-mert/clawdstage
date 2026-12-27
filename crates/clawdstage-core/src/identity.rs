@@ -2,6 +2,9 @@
 
 pub const APP_NAME: &str = "ClawdStage";
 
+/// Where a button on the card leads, if the user wants one.
+pub const PROJECT_URL: &str = "https://github.com/yilmaz-mert/clawdstage";
+
 /// Public by design: Discord shows it to anyone who sees the card.
 pub const DISCORD_CLIENT_ID: &str = "1585705796497440780";
 

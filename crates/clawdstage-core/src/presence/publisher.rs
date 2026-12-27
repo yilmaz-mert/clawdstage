@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     AppError, AppResult,
-    discord::{Activity, DiscordClient},
+    discord::{Activity, Button, DiscordClient},
     identity,
     settings::Settings,
 };
@@ -135,10 +135,12 @@ where
     // A new connection shows nothing yet.
     let mut shown: Option<Card> = None;
     let mut refused = Vec::new();
+    // They are the same on every card, so one refusal counts for the next cards too.
+    let mut bad_buttons = Vec::new();
     loop {
         let newest = desired.borrow_and_update().clone();
         let is_card = newest.is_some();
-        let wanted = newest.and_then(|card| acceptable(card, &refused));
+        let wanted = newest.and_then(|card| acceptable(card, &refused, &bad_buttons));
         let activity = |card: &Option<Card>| card.as_ref().map(|card| card.activity.clone());
         let settled = activity(&wanted) == activity(&shown);
         if settled {
@@ -170,7 +172,10 @@ where
                 // have hidden this very card.
                 (Err(AppError::DiscordRefused { code, message }), Some(card)) => {
                     tracing::warn!(code, "Discord refused a card: {message}");
-                    refused.truncate(1);
+                    // All that can be tried of one card.
+                    refused.truncate(2);
+                    // Refused without any, it was not the buttons.
+                    bad_buttons.clone_from(&card.activity.buttons);
                     refused.insert(0, card.activity);
                 }
                 (Err(error), _) => return Some(error),
@@ -186,8 +191,12 @@ where
     }
 }
 
-/// A refused card is tried once without pictures, then given up: sending it again would not help.
-fn acceptable(mut card: Card, refused: &[Activity]) -> Option<Card> {
+/// A refused card is tried without its buttons, then without its picture too, and then given up: sending
+/// it again would not help.
+fn acceptable(mut card: Card, refused: &[Activity], bad_buttons: &[Button]) -> Option<Card> {
+    if refused.contains(&card.activity) || card.activity.buttons == bad_buttons {
+        card.activity.buttons.clear();
+    }
     if refused.contains(&card.activity) {
         card.activity.large = None;
     }
@@ -201,7 +210,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        discord::{Image, ImageUrl, testing},
+        discord::{Button, Image, ImageUrl, testing},
         settings::Settings,
         state::Skin,
     };
@@ -344,6 +353,61 @@ mod tests {
                 .map(|a| a["details"].clone()),
             Some(json!("good"))
         );
+        Ok(())
+    }
+
+    /// The link is the user's own, so it is the likelier mistake. The pictures are ours.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_card_loses_its_buttons_first_and_then_its_picture() -> AppResult<()> {
+        let with_buttons = |details: &str| -> AppResult<Card> {
+            let mut card = card(Skin::Coding, details);
+            card.activity.buttons = vec![Button::new("GitHub", "https://github.com/me")?];
+            Ok(card)
+        };
+        let parts = |sent: Option<Value>| {
+            sent.map(|card| (!card["buttons"].is_null(), !card["assets"].is_null()))
+        };
+        let mut fake = start();
+        fake.desired.send_replace(Some(with_buttons("bad link")?));
+        let (mut discord, _) = fake.connections.recv().await.ok_or_else(gone)?;
+        assert_eq!(parts(next(&mut discord, true).await?), Some((true, true)));
+        assert_eq!(parts(next(&mut discord, false).await?), Some((false, true)));
+        fake.delivery
+            .wait_for(|now| *now == Delivery::Done)
+            .await
+            .map_err(|_| gone())?;
+
+        // It was the link. Another card with it would only be refused again, and what the user has just
+        // hidden would stay up for as long.
+        let begin = Instant::now();
+        fake.desired.send_replace(Some(Card {
+            taken_back: 1,
+            ..with_buttons("less")?
+        }));
+        assert_eq!(parts(next(&mut discord, false).await?), Some((false, true)));
+        assert_eq!(begin.elapsed().as_secs(), 0);
+
+        // Another link is a new chance. If the card is no better without it, it was not the link.
+        let mut other = with_buttons("all bad")?;
+        other.activity.buttons = vec![Button::new("GitHub", "https://github.com/other")?];
+        fake.desired.send_replace(Some(other.clone()));
+        assert_eq!(parts(next(&mut discord, true).await?), Some((true, true)));
+        assert_eq!(parts(next(&mut discord, true).await?), Some((false, true)));
+        assert_eq!(parts(next(&mut discord, true).await?), Some((false, false)));
+        // The one before it is taken down, and that is the end of it.
+        assert_eq!(next(&mut discord, false).await?, None);
+        fake.delivery
+            .wait_for(|now| *now == Delivery::Refused)
+            .await
+            .map_err(|_| gone())?;
+        assert!(
+            timeout(Duration::from_secs(600), next(&mut discord, false))
+                .await
+                .is_err()
+        );
+        other.activity.details = "good again".to_owned();
+        fake.desired.send_replace(Some(other));
+        assert_eq!(parts(next(&mut discord, false).await?), Some((true, true)));
         Ok(())
     }
 

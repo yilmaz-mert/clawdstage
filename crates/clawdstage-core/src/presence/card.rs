@@ -84,6 +84,7 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
             state,
             large: Some(image(&picture.file(), label)?),
             started_at: view.started_at,
+            buttons: settings.buttons(),
         },
         taken_back: 0,
     })
@@ -128,7 +129,10 @@ const fn label(skin: Skin) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::{presence::filter, state::Scene};
 
     fn view(skin: Skin) -> View {
         View {
@@ -166,6 +170,43 @@ mod tests {
             1,
         )?;
         assert_eq!(plain.activity.details, "Editing code");
+        Ok(())
+    }
+
+    #[test]
+    fn the_buttons_are_on_every_card_but_never_without_one() -> AppResult<()> {
+        let mut show = Show::new(CustomVerbs::None, 1);
+        let scene = |skin| Scene {
+            skin,
+            home: Some(r"E:\Work\Client".to_owned()),
+            cwd: None,
+            file: None,
+            agents: 1,
+            started_at: 1,
+        };
+        let settings = Settings::default().with(serde_json::from_str(
+            r#"{"clawdstageButton":true,"customButton":true,"customButtonLabel":"GitHub","customButtonUrl":"https://github.com/me"}"#,
+        )?)?;
+        for skin in Skin::ALL {
+            let view = filter(&scene(skin), &settings, None);
+            let Some(view) = view else {
+                return Err(crate::AppError::InvalidInput(format!("{skin:?} is hidden")));
+            };
+            let card = serde_json::to_value(compose(view, &settings, &mut show, 1)?.activity)?;
+            assert_eq!(
+                card["buttons"],
+                json!([
+                    { "label": "ClawdStage", "url": "https://github.com/yilmaz-mert/clawdstage" },
+                    { "label": "GitHub", "url": "https://github.com/me" },
+                ])
+            );
+        }
+        let mut hidden = settings;
+        hidden.hide("client")?;
+        assert_eq!(filter(&scene(Skin::Coding), &hidden, None), None);
+
+        let plain = compose(view(Skin::Coding), &Settings::default(), &mut show, 1)?;
+        assert_eq!(serde_json::to_value(plain.activity)?.get("buttons"), None);
         Ok(())
     }
 

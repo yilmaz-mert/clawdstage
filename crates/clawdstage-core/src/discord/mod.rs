@@ -4,7 +4,7 @@ mod activity;
 mod client;
 mod frame;
 
-pub use activity::{Activity, ActivityType, Image, ImageUrl, StatusDisplay};
+pub use activity::{Activity, ActivityType, Button, Image, ImageUrl, StatusDisplay};
 pub use client::DiscordClient;
 
 /// Discord's side of the conversation, for tests.

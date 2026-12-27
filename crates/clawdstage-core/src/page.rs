@@ -376,6 +376,7 @@ fn complaint(error: &AppError) -> Value {
     let code = match error {
         AppError::NothingToHide(_) => Some("nothingToHide"),
         AppError::BadApplicationId(_) => Some("badApplicationId"),
+        AppError::BadButton => Some("badButton"),
         _ => None,
     };
     json!({ "error": error.to_string(), "code": code })
@@ -740,6 +741,39 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_button_is_seen_in_the_example_and_a_bad_one_is_refused() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        let file = visitor.folder.path().join("settings.json");
+        let good = r#"{"settings":{"customButton":true,"customButtonLabel":"GitHub","customButtonUrl":"https://github.com/me"}}"#;
+        assert_eq!(visitor.good("POST /api/change", good).await?.0, "200");
+        let (_, state) = visitor.good("GET /api/state/coding/0", "").await?;
+        assert_eq!(
+            state["example"]["buttons"],
+            json!([{ "label": "GitHub", "url": "https://github.com/me" }])
+        );
+        assert_eq!(state["settings"]["customButtonLabel"], "GitHub");
+        assert_eq!(state["settings"].get("clawdstageButton"), None);
+
+        let before = std::fs::read_to_string(&file)?;
+        for bad in [
+            r#"{"settings":{"customButtonUrl":"http://private.example"}}"#,
+            r#"{"settings":{"customButtonLabel":"private words that are much too long"},"paused":true}"#,
+            r#"{"settings":{"customButtonLabel":null}}"#,
+        ] {
+            let (status, answer) = visitor.good("POST /api/change", bad).await?;
+            assert_eq!(
+                (status.as_str(), &answer["code"]),
+                ("400", &json!("badButton")),
+                "{bad}"
+            );
+            assert!(!answer.to_string().contains("private"), "{answer}");
+            assert_eq!(std::fs::read_to_string(&file)?, before, "{bad}");
+        }
+        assert!(!*visitor.paused.borrow());
+        Ok(())
+    }
+
     #[test]
     fn the_greeting_is_one_line_of_json() -> AppResult<()> {
         let page = Page::open()?;
@@ -826,7 +860,8 @@ mod tests {
                 "error",
                 json!([
                     complaint(&AppError::NothingToHide(String::new()))["code"],
-                    complaint(&AppError::BadApplicationId(String::new()))["code"]
+                    complaint(&AppError::BadApplicationId(String::new()))["code"],
+                    complaint(&AppError::BadButton)["code"]
                 ]),
             ),
         ] {

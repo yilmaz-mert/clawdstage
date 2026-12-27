@@ -109,6 +109,7 @@ fn card(
         state: format!("state line (display: {display:?})"),
         large: Some(image("thinking-hatching-plain.gif", "image text")?),
         started_at,
+        buttons: Vec::new(),
     })
 }
 

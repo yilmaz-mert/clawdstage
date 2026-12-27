@@ -111,10 +111,25 @@ button:hover { border-color: currentColor; }
 .lines strong { color: #f2f3f5; }
 #timer { color: #43b581; font-variant-numeric: tabular-nums; }
 
+.buttons { grid-column: 1 / -1; display: grid; gap: .5rem; }
+.buttons:empty { display: none; }
+.buttons span {
+  padding: .3125rem .75rem;
+  overflow: hidden;
+  background: #4e5058;
+  color: #fff;
+  font-weight: 500;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nothing { display: none; border: 2px dashed #6f6a8f; background: none; color: #a5a0c0; }
 .empty .card { display: none; }
 .empty .nothing { display: block; padding-block: 2.75rem; text-align: center; }
 
+.note { position: relative; max-width: 21rem; padding: .75rem .5rem 0; color: #c9c5e0; font-size: .8125rem; text-align: center; }
+.note + .status { padding-top: .75rem; }
 .status { position: relative; padding: 1.25rem; color: #c9c5e0; text-align: center; }
 
 /* What a setting changes lights up on the card while it is pointed at. */
@@ -125,6 +140,7 @@ button:hover { border-color: currentColor; }
 [data-look="agents"] [data-part="agents"],
 [data-look="words"] [data-part="words"],
 [data-look="timer"] [data-part="timer"],
+[data-look="buttons"] [data-part="buttons"],
 [data-look="kind"] [data-part="kind"] { background: #35c2a5; color: #10221e; }
 
 /* Settings */
@@ -182,7 +198,7 @@ h2 + .row { margin-top: .75rem; }
 [role="switch"]:checked { background: var(--on); }
 [role="switch"]:checked::before { translate: 1.25rem; }
 
-select, #entry, #app {
+select, #entry, #app, .fields input {
   min-height: 2.25rem;
   padding: 0 .625rem;
   border: 1px solid var(--off);
@@ -191,6 +207,9 @@ select, #entry, #app {
 }
 
 #app { flex: none; width: 13rem; }
+
+.fields { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .5rem 1rem; padding-bottom: .75rem; }
+.fields small { grid-column: 2; }
 
 summary { cursor: pointer; }
 summary h2 { display: inline; padding-left: .25rem; }
@@ -235,7 +254,7 @@ body > .notice { width: min(100% - 2.5rem, 44rem); margin: 2rem auto; }
 
 /* The card stays in sight while its settings are changed. */
 @media (min-height: 46rem) and (min-width: 40rem) {
-  html { scroll-padding-top: 23rem; }
+  html { scroll-padding-top: 24rem; }
   .stage { position: sticky; top: 0; z-index: 1; }
 }
 

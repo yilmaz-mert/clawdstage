@@ -28,8 +28,10 @@
             <span id="where"></span>
             <span data-part="timer" id="timer"></span>
           </div>
+          <div class="buttons" id="buttons"></div>
         </section>
         <p class="card nothing" id="nothing" data-text="noCard"></p>
+        <p class="note" id="buttons-note" data-text="buttonsNote" hidden></p>
         <p class="status" id="status" role="status"></p>
       </header>
 
@@ -88,6 +90,23 @@
               <option value="30"></option>
             </select>
           </label>
+          <label class="row" data-look="buttons">
+            <span><b data-text="clawdstageButton"></b><small data-text="clawdstageButtonHint"></small></span>
+            <input type="checkbox" role="switch" data-setting="clawdstageButton">
+          </label>
+          <div data-look="buttons" role="group" aria-labelledby="own-title">
+            <label class="row">
+              <span><b id="own-title" data-text="ownButton"></b><small data-text="ownButtonHint"></small></span>
+              <input type="checkbox" role="switch" id="own">
+            </label>
+            <div class="fields">
+              <label for="own-label" data-text="ownLabel"></label>
+              <input id="own-label" autocomplete="off" maxlength="32">
+              <label for="own-url" data-text="ownUrl"></label>
+              <input id="own-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://">
+              <small id="own-unsaved" data-text="unsaved" hidden></small>
+            </div>
+          </div>
         </section>
 
         <section aria-labelledby="hidden">

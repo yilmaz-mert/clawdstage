@@ -23,6 +23,8 @@ let waiting = 0;
 let saving = 0;
 let drawn = {};
 let language = BROWSER;
+// The fields of the user's own button hold something that was not saved.
+let unsaved = false;
 
 async function call(path, options = {}) {
   const headers = { Authorization: `Bearer ${sessionStorage.getItem("key") ?? ""}` };
@@ -135,6 +137,7 @@ function draw() {
   const card = scene === "live" ? state.live : state.example;
   $("stage").classList.toggle("empty", !card);
   if (card) drawCard(card);
+  $("buttons-note").hidden = !card?.buttons;
   text($("status"), status());
   text($("pause"), state.paused ? t("resume") : t("pause"));
   $("another").hidden = scene === "live";
@@ -167,6 +170,11 @@ function draw() {
   $("language").value = settings.language ?? "";
   // Not while it is being typed.
   if (document.activeElement !== $("app")) $("app").value = settings.discordClientId ?? "";
+  $("own").checked = settings.customButton;
+  $("own-unsaved").hidden = !unsaved || saving > 0;
+  for (const [id, value] of [["own-label", settings.customButtonLabel], ["own-url", settings.customButtonUrl]]) {
+    if (!unsaved && document.activeElement !== $(id)) $(id).value = value ?? "";
+  }
 
   list("entries", settings.stealth, (entry) =>
     item(entry, "", t("unhide"), { unhide: entry }));
@@ -212,6 +220,12 @@ function drawCard(card) {
       }),
     );
   }
+  // Only to look at: Discord does not let users click their own either.
+  list("buttons", card.buttons ?? [], ({ label, url }) => {
+    const button = make("span", { textContent: label, title: url });
+    button.dataset.part = "buttons";
+    return button;
+  });
   tick();
 }
 
@@ -252,7 +266,7 @@ for (const input of document.querySelectorAll("[data-setting]")) {
   });
 }
 
-for (const row of document.querySelectorAll("[data-look].row")) {
+for (const row of document.querySelectorAll("main [data-look]")) {
   const look = () => { $("stage").dataset.look = row.dataset.look; };
   const leave = () => { delete $("stage").dataset.look; };
   row.addEventListener("pointerenter", look);
@@ -270,6 +284,35 @@ $("autostart").addEventListener("change", (event) => change({ autostart: event.t
 $("language").addEventListener("change", (event) => change({ settings: { language: event.target.value || null } }));
 $("idle").addEventListener("change", (event) => change({ settings: { hideIdleMinutes: Number(event.target.value) } }));
 $("app").addEventListener("change", (event) => change({ settings: { discordClientId: event.target.value.trim() || null } }));
+
+// As the browser would send it, in the letters Discord accepts. What is no address is left for the program to refuse.
+function address(value) {
+  try {
+    return new URL(value).href.replace(/[^\w\-.~:/?#@!$&'()*+,;=%]/g, (letter) => encodeURIComponent(letter));
+  } catch {
+    return value;
+  }
+}
+
+async function saveOwn() {
+  unsaved = true;
+  unsaved = !(await change({
+    settings: {
+      customButton: $("own").checked,
+      customButtonLabel: $("own-label").value,
+      customButtonUrl: address($("own-url").value.trim()),
+    },
+  }));
+  $("own-unsaved").hidden = !unsaved;
+}
+$("own-label").addEventListener("change", saveOwn);
+$("own-url").addEventListener("change", saveOwn);
+$("own").addEventListener("change", async (event) => {
+  // Off is always possible, whatever stands in the fields.
+  if (!event.target.checked) return change({ settings: { customButton: false } });
+  await saveOwn();
+  if (unsaved) ["own-label", "own-url"].map($).find((field) => !field.value.trim())?.focus();
+});
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (await change({ hide: $("entry").value })) $("entry").value = "";
