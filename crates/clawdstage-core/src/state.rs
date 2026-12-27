@@ -83,6 +83,8 @@ pub struct Scene {
     /// The main conversation counts as one.
     pub agents: usize,
     pub started_at: Millis,
+    /// The public page of the project, once somebody has looked it up.
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +211,7 @@ impl Session {
             file: latest.and_then(|agent| agent.file.clone()),
             agents: 1 + self.agents.len(),
             started_at: self.started_at,
+            repository: None,
         }
     }
 
@@ -1117,6 +1120,7 @@ mod tests {
             file: Some(r"E:\a\sub\x.rs".to_owned()),
             agents: 1,
             started_at: T,
+            repository: None,
         };
         assert_eq!(play.0.scene(T + 60_000, |_| true), Some(expected));
         // Stragglers do not bring an ended session back.

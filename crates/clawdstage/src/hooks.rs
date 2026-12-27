@@ -21,10 +21,7 @@ use clawdstage_core::{
     },
 };
 
-use crate::autostart;
-
-/// Or a console would flash up under the program that has none.
-const NO_WINDOW: u32 = 0x0800_0000;
+use crate::{autostart, process::NO_WINDOW};
 
 /// The files behind the hooks.
 pub struct Places {

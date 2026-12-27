@@ -5,10 +5,10 @@ use std::{io::Write, pin::pin, sync::Arc, time::Duration};
 use clawdstage_core::{
     AppError, AppResult,
     discord::DiscordClient,
-    engine,
+    engine::{self, Out},
     page::{Autostart, Hooks, Page, Wires},
     presence::{Card, Delivery, Show, publish},
-    server,
+    repository, server,
     settings::{Settings, Store},
     sources::claude::{custom_verbs, sessions::SessionFiles},
 };
@@ -19,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-    autostart,
+    autostart, github,
     hooks::{self, Keeper, Places, obstacles},
     process,
 };
@@ -74,6 +74,13 @@ pub async fn run(
     let (report_delivery, delivery) = watch::channel(Delivery::Offline);
     let (report, events) = mpsc::channel(256);
     let (cards, desired) = watch::channel(None);
+    let (wanted, asked) = watch::channel(None);
+    let (found_link, links) = watch::channel(None);
+    let out = Out {
+        cards,
+        projects: found,
+        wanted,
+    };
     let is_paused = outside.paused.subscribe();
     let has_autostart = outside.autostart.is_some();
     let wires = Wires {
@@ -128,7 +135,8 @@ pub async fn run(
                 // A server that has ended cannot answer while the hooks are taken out.
                 return keeper.take_out().await.and(result);
             }
-            result = engine::run(store.subscribe(), new_show(), new_look, events, is_paused, cards, found) => result,
+            result = engine::run(store.subscribe(), new_show(), new_look, events, is_paused, links, out) => result,
+            () = repository::follow(asked, found_link, github::ask) => Ok(()),
             () = show(desired, store.subscribe(), report_delivery, outside.dry_run) => Ok(()),
             () = serve_page(outside.page, wires, new_show()) => Ok(()),
             _ = stop_heard.wait_for(|asked| *asked) => Ok(()),

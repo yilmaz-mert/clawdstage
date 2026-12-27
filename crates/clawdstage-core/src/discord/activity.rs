@@ -11,7 +11,7 @@ use crate::{AppError, AppResult};
 const MIN_TEXT: usize = 2;
 const MAX_TEXT: usize = 128;
 const MAX_URL: usize = 256;
-const MAX_BUTTONS: usize = 2;
+pub const MAX_BUTTONS: usize = 2;
 const MAX_LABEL: usize = 32;
 const MAX_LINK: usize = 512;
 
@@ -97,6 +97,17 @@ impl Button {
         }
     }
 
+    /// A button with the name of a project, as much of it as there is room for.
+    pub fn to_project(name: &str, url: &str) -> Option<Self> {
+        let label = fit(name, MAX_LABEL).unwrap_or_else(|| "GitHub".to_owned());
+        Self::new(&label, url).ok()
+    }
+
+    /// Whether both lead to the same place. GitHub does not tell capital from small letters.
+    pub fn leads_where(&self, other: &Self) -> bool {
+        self.url.eq_ignore_ascii_case(&other.url)
+    }
+
     /// Whether Discord takes this text, which has no space around it, for a button.
     pub fn is_label(text: &str) -> bool {
         (MIN_TEXT..=MAX_LABEL).contains(&text.encode_utf16().count())
@@ -179,10 +190,10 @@ impl Serialize for Activity {
         let mut map = serializer.serialize_struct("Activity", 7)?;
         map.serialize_field("type", &self.kind.code())?;
         map.serialize_field("status_display_type", &self.status_display.code())?;
-        if let Some(details) = fit(&self.details) {
+        if let Some(details) = fit(&self.details, MAX_TEXT) {
             map.serialize_field("details", &details)?;
         }
-        if let Some(state) = fit(&self.state) {
+        if let Some(state) = fit(&self.state, MAX_TEXT) {
             map.serialize_field("state", &state)?;
         }
         if let Some(start) = self.started_at {
@@ -191,7 +202,7 @@ impl Serialize for Activity {
         if let Some(image) = &self.large {
             let assets = Assets {
                 large_image: &image.url.0,
-                large_text: fit(&image.text),
+                large_text: fit(&image.text, MAX_TEXT),
             };
             map.serialize_field("assets", &assets)?;
         }
@@ -204,20 +215,20 @@ impl Serialize for Activity {
 }
 
 /// Shortens to the limit; `None` when too little is left for Discord to accept.
-fn fit(text: &str) -> Option<String> {
+fn fit(text: &str, limit: usize) -> Option<String> {
     let text = text.trim();
     let units = text.encode_utf16().count();
     if units < MIN_TEXT {
         return None;
     }
-    if units <= MAX_TEXT {
+    if units <= limit {
         return Some(text.to_owned());
     }
     let mut short = String::new();
     let mut used = 1; // the ellipsis
     for c in text.chars() {
         used += c.len_utf16();
-        if used > MAX_TEXT {
+        if used > limit {
             break;
         }
         short.push(c);
@@ -234,12 +245,12 @@ mod tests {
 
     #[test]
     fn text_is_brought_within_the_limits() {
-        assert_eq!(fit("  "), None);
-        assert_eq!(fit("x"), None);
-        assert_eq!(fit(" ok "), Some("ok".to_owned()));
-        assert_eq!(fit(&"a".repeat(128)), Some("a".repeat(128)));
+        assert_eq!(fit("  ", MAX_TEXT), None);
+        assert_eq!(fit("x", MAX_TEXT), None);
+        assert_eq!(fit(" ok ", MAX_TEXT), Some("ok".to_owned()));
+        assert_eq!(fit(&"a".repeat(128), MAX_TEXT), Some("a".repeat(128)));
         // An emoji is two UTF-16 units and is never cut in half.
-        let long = fit(&"🦀".repeat(100)).unwrap_or_default();
+        let long = fit(&"🦀".repeat(100), MAX_TEXT).unwrap_or_default();
         assert_eq!(long.encode_utf16().count(), 127);
         assert!(long.ends_with("🦀…"));
     }
@@ -331,6 +342,19 @@ mod tests {
         ] {
             assert!(!accepted(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_name_of_a_project_is_made_to_fit_on_its_button() {
+        let label = |name: &str| {
+            Button::to_project(name, "https://github.com/me/app").map(|button| button.label)
+        };
+        assert_eq!(label("app").as_deref(), Some("app"));
+        assert_eq!(label(&"a".repeat(32)), Some("a".repeat(32)));
+        assert_eq!(label(&"a".repeat(33)), Some(format!("{}…", "a".repeat(31))));
+        // Too short for Discord.
+        assert_eq!(label("x").as_deref(), Some("GitHub"));
+        assert_eq!(Button::to_project("app", "http://github.com/me/app"), None);
     }
 
     #[test]

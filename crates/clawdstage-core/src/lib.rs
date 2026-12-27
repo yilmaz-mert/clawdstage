@@ -14,6 +14,7 @@ pub mod page;
 mod paths;
 pub mod presence;
 mod random;
+pub mod repository;
 pub mod server;
 pub mod settings;
 pub mod sources;

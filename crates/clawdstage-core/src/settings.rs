@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::{
     AppError, AppResult,
-    discord::{ActivityType, Button},
+    discord::{ActivityType, Button, MAX_BUTTONS},
     identity, paths,
 };
 
@@ -34,7 +34,7 @@ pub enum Language {
 }
 
 /// Every name in the file that means something to this version.
-const KNOWN: [&str; 18] = [
+const KNOWN: [&str; 19] = [
     "showProject",
     "showFolder",
     "showFile",
@@ -50,6 +50,7 @@ const KNOWN: [&str; 18] = [
     "discordClientId",
     "hideIdleMinutes",
     "clawdstageButton",
+    "projectButton",
     "customButton",
     "customButtonLabel",
     "customButtonUrl",
@@ -95,9 +96,12 @@ pub struct Settings {
     /// then: versions up to 0.0.3 do not start with a name they do not know.
     #[serde(skip_serializing_if = "is_zero")]
     pub hide_idle_minutes: u32,
-    /// A link to ClawdStage under the card. Left out of the file while it is off, like the next three.
+    /// A link to ClawdStage under the card. Left out of the file while it is off, like the next four.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clawdstage_button: bool,
+    /// A link to the project on GitHub, if everybody can see it there. GitHub is asked for that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub project_button: bool,
     /// A link of the user's own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub custom_button: bool,
@@ -186,6 +190,7 @@ impl Default for Settings {
             discord_client_id: None,
             hide_idle_minutes: 0,
             clawdstage_button: false,
+            project_button: false,
             custom_button: false,
             custom_button_label: None,
             custom_button_url: None,
@@ -258,9 +263,9 @@ impl Settings {
         Ok(())
     }
 
-    /// The links under the card, which are the same on every card.
-    pub fn buttons(&self) -> Vec<Button> {
-        let project = self
+    /// The links under the card, the most important first. `project` is the one to the shown project.
+    pub fn buttons(&self, project: Option<Button>) -> Vec<Button> {
+        let ours = self
             .clawdstage_button
             .then_some((identity::APP_NAME, identity::PROJECT_URL));
         let own = self
@@ -268,12 +273,25 @@ impl Settings {
             .as_deref()
             .zip(self.custom_button_url.as_deref())
             .filter(|_| self.custom_button);
-        [project, own]
-            .into_iter()
-            .flatten()
-            // Those that are not good have been refused by `check`.
-            .filter_map(|(label, url)| Button::new(label, url).ok())
-            .collect()
+        // One that is not good has been refused by `check`.
+        let button = |given: Option<(&str, &str)>| {
+            given.and_then(|(label, url)| Button::new(label, url).ok())
+        };
+        let mut buttons: Vec<Button> = Vec::new();
+        for next in [
+            button(ours),
+            project.filter(|_| self.project_button),
+            button(own),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if buttons.len() < MAX_BUTTONS && !buttons.iter().any(|known| known.leads_where(&next))
+            {
+                buttons.push(next);
+            }
+        }
+        buttons
     }
 
     /// The application whose card is shown.
@@ -317,14 +335,15 @@ impl Settings {
                 settings.show_agents,
                 settings.show_verb,
                 settings.show_timer,
+                settings.project_button,
             ]
         };
         let less = shown(old)
             .into_iter()
             .zip(shown(self))
             .any(|(old, new)| old && !new);
-        let buttons = self.buttons();
-        less || old.buttons().iter().any(|old| !buttons.contains(old))
+        let buttons = self.buttons(None);
+        less || old.buttons(None).iter().any(|old| !buttons.contains(old))
             || self
                 .stealth
                 .iter()
@@ -354,16 +373,22 @@ impl Settings {
     }
 
     pub fn is_stealth(&self, path: &str) -> bool {
-        self.stealth.iter().map(|entry| entry.trim()).any(|entry| {
-            match paths::parts(entry).as_slice() {
-                [] => false,
-                [name] if !entry.contains(':') => paths::parts(path)
-                    .iter()
-                    .any(|part| paths::same(part, name)),
-                _ => paths::below(entry, path).is_some(),
-            }
-        })
+        is_hidden(&self.stealth, path)
     }
+}
+
+/// Whether an entry of the Stealth list covers `path`.
+pub fn is_hidden(stealth: &[String], path: &str) -> bool {
+    stealth
+        .iter()
+        .map(|entry| entry.trim())
+        .any(|entry| match paths::parts(entry).as_slice() {
+            [] => false,
+            [name] if !entry.contains(':') => paths::parts(path)
+                .iter()
+                .any(|part| paths::same(part, name)),
+            _ => paths::below(entry, path).is_some(),
+        })
 }
 
 /// The settings of a running program, in memory and in their file. Changes go one after the other.
@@ -613,6 +638,7 @@ mod tests {
             discord_client_id: Some(String::new()),
             hide_idle_minutes: 1,
             clawdstage_button: true,
+            project_button: true,
             custom_button: true,
             custom_button_label: Some(String::new()),
             custom_button_url: Some(String::new()),
@@ -845,24 +871,24 @@ mod tests {
         let with = |json: &str| Settings::default().with(serde_json::from_str(json)?);
         let project = Button::new("ClawdStage", "https://github.com/yilmaz-mert/clawdstage")?;
         let own = Button::new("GitHub", "https://github.com/me")?;
-        assert_eq!(Settings::default().buttons(), []);
+        assert_eq!(Settings::default().buttons(None), []);
         // Older versions could not read a file that names them.
         let plain = serde_json::to_string(&Settings::default())?;
         assert!(!plain.contains("utton"), "{plain}");
 
         assert_eq!(
-            with(r#"{"clawdstageButton":true}"#)?.buttons(),
+            with(r#"{"clawdstageButton":true}"#)?.buttons(None),
             std::slice::from_ref(&project)
         );
         let both = with(
             r#"{"clawdstageButton":true,"customButton":true,"customButtonLabel":" GitHub ","customButtonUrl":" https://github.com/me "}"#,
         )?;
-        assert_eq!(both.buttons(), [project, own.clone()]);
+        assert_eq!(both.buttons(None), [project, own.clone()]);
         let one = both.with(serde_json::from_str(r#"{"clawdstageButton":false}"#)?)?;
-        assert_eq!(one.buttons(), [own]);
+        assert_eq!(one.buttons(None), [own]);
         // Switched off, the text and the address stay for the next time.
         let off = one.with(serde_json::from_str(r#"{"customButton":false}"#)?)?;
-        assert_eq!(off.buttons(), []);
+        assert_eq!(off.buttons(None), []);
         assert_eq!(off.custom_button_label.as_deref(), Some("GitHub"));
         let none = off.with(serde_json::from_str(
             r#"{"customButtonLabel":"","customButtonUrl":null}"#,
@@ -907,6 +933,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn two_buttons_at_most_and_never_two_to_one_place() -> AppResult<()> {
+        let labels = |json: &str, project: Option<(&str, &str)>| -> AppResult<Vec<String>> {
+            let all = r#"{"clawdstageButton":true,"projectButton":true,"customButton":true,"customButtonLabel":"My GitHub","customButtonUrl":"https://github.com/me"}"#;
+            let settings = Settings::default()
+                .with(serde_json::from_str(all)?)?
+                .with(serde_json::from_str(json)?)?;
+            let project = project.and_then(|(name, url)| Button::to_project(name, url));
+            let buttons = serde_json::to_value(settings.buttons(project))?;
+            Ok(buttons
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|button| button["label"].as_str().unwrap_or_default().to_owned())
+                .collect())
+        };
+        let app = Some(("app", "https://github.com/me/app"));
+        assert_eq!(labels("{}", app)?, ["ClawdStage", "app"]);
+        // The user's own takes the place of a project without a page.
+        assert_eq!(labels("{}", None)?, ["ClawdStage", "My GitHub"]);
+        assert_eq!(
+            labels(r#"{"clawdstageButton":false}"#, app)?,
+            ["app", "My GitHub"]
+        );
+        assert_eq!(
+            labels(r#"{"projectButton":false}"#, app)?,
+            ["ClawdStage", "My GitHub"]
+        );
+        // Somebody at work on ClawdStage itself.
+        let ours = Some(("clawdstage", "https://github.com/Yilmaz-Mert/ClawdStage"));
+        assert_eq!(labels("{}", ours)?, ["ClawdStage", "My GitHub"]);
+        assert_eq!(
+            labels(r#"{"clawdstageButton":false}"#, ours)?,
+            ["clawdstage", "My GitHub"]
+        );
+        Ok(())
+    }
+
     /// The card with the old link does not wait for its turn to go.
     #[test]
     fn a_button_that_goes_or_changes_is_taken_back() -> AppResult<()> {
@@ -921,6 +985,8 @@ mod tests {
         assert!(none.takes_back_from(&one) && other.takes_back_from(&one));
         assert!(one.takes_back_from(&more));
         assert!(!one.takes_back_from(&none) && !more.takes_back_from(&one));
+        let project = one.with(serde_json::from_str(r#"{"projectButton":true}"#)?)?;
+        assert!(one.takes_back_from(&project) && !project.takes_back_from(&one));
         Ok(())
     }
 

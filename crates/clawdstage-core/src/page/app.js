@@ -25,6 +25,8 @@ let drawn = {};
 let language = BROWSER;
 // The fields of the user's own button hold something that was not saved.
 let unsaved = false;
+// The address that the text of that button was last held against.
+let named = null;
 
 async function call(path, options = {}) {
   const headers = { Authorization: `Bearer ${sessionStorage.getItem("key") ?? ""}` };
@@ -172,6 +174,8 @@ function draw() {
   if (document.activeElement !== $("app")) $("app").value = settings.discordClientId ?? "";
   $("own").checked = settings.customButton;
   $("own-unsaved").hidden = !unsaved || saving > 0;
+  // The address may have been saved elsewhere.
+  if (!unsaved) named = null;
   for (const [id, value] of [["own-label", settings.customButtonLabel], ["own-url", settings.customButtonUrl]]) {
     if (!unsaved && document.activeElement !== $(id)) $(id).value = value ?? "";
   }
@@ -220,7 +224,7 @@ function drawCard(card) {
       }),
     );
   }
-  // Only to look at: Discord does not let users click their own either.
+  // Only to look at.
   list("buttons", card.buttons ?? [], ({ label, url }) => {
     const button = make("span", { textContent: label, title: url });
     button.dataset.part = "buttons";
@@ -294,6 +298,25 @@ function address(value) {
   }
 }
 
+// The text for an address, in English on every card: everybody sees it.
+function nameFor(value) {
+  try {
+    const { protocol, hostname } = new URL(value);
+    if (protocol !== "https:") return "";
+    return /^(www\.)?github\.com$/.test(hostname) ? "My GitHub" : "My website";
+  } catch {
+    return "";
+  }
+}
+
+// Only in place of nothing or of the text for the address before. Any other is the user's.
+function nameOwn() {
+  const label = $("own-label").value.trim();
+  const before = named ?? state.settings.customButtonUrl;
+  named = $("own-url").value.trim();
+  if (!label || label === nameFor(before)) $("own-label").value = nameFor(named);
+}
+
 async function saveOwn() {
   unsaved = true;
   unsaved = !(await change({
@@ -306,10 +329,14 @@ async function saveOwn() {
   $("own-unsaved").hidden = !unsaved;
 }
 $("own-label").addEventListener("change", saveOwn);
-$("own-url").addEventListener("change", saveOwn);
+$("own-url").addEventListener("change", () => {
+  nameOwn();
+  saveOwn();
+});
 $("own").addEventListener("change", async (event) => {
   // Off is always possible, whatever stands in the fields.
   if (!event.target.checked) return change({ settings: { customButton: false } });
+  nameOwn();
   await saveOwn();
   if (unsaved) ["own-label", "own-url"].map($).find((field) => !field.value.trim())?.focus();
 });

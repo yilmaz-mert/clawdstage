@@ -25,7 +25,7 @@ Clawd has 53 scenes and a wardrobe, 200 pictures in all. One is picked at random
 - Works with Claude Code in VS Code and in the terminal, version 2.1.335 or later.
 - The card comes with your first message and stays as long as Claude Code is open, also while it does nothing. The settings can hide an idle card after 5 or 30 minutes.
 - The card shows the project's folder name. Subfolder and file names are off by default.
-- Up to two buttons under the card, also off by default: one to ClawdStage, one to an address of your own, such as your GitHub profile.
+- Up to two buttons under the card, also off by default: to ClawdStage, to the project on GitHub if it is public, or to an address of your own, such as your GitHub profile. For the project button, ClawdStage asks GitHub whether everybody can see the project; it never asks about hidden ones.
 - Prompts, commands and file contents are never stored or published.
 
 ## Download

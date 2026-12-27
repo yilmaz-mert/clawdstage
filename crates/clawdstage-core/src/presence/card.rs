@@ -3,7 +3,7 @@
 use super::{gallery::Gallery, privacy::View};
 use crate::{
     AppResult,
-    discord::{Activity, Image, ImageUrl, StatusDisplay},
+    discord::{Activity, Button, Image, ImageUrl, StatusDisplay},
     event::Millis,
     identity,
     settings::Settings,
@@ -61,6 +61,11 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
     } else {
         label.to_owned()
     };
+    let page = view
+        .project
+        .as_deref()
+        .zip(view.repository.as_deref())
+        .and_then(|(name, url)| Button::to_project(name, url));
     let agents = view.agents.map(|agents| format!("{agents} agents"));
     let taken: usize = [&view.project, &agents]
         .into_iter()
@@ -84,7 +89,7 @@ pub fn compose(view: View, settings: &Settings, show: &mut Show, now: Millis) ->
             state,
             large: Some(image(&picture.file(), label)?),
             started_at: view.started_at,
-            buttons: settings.buttons(),
+            buttons: settings.buttons(page),
         },
         taken_back: 0,
     })
@@ -141,6 +146,7 @@ mod tests {
             place: Some("src/x.rs".to_owned()),
             agents: Some(3),
             started_at: Some(1),
+            repository: None,
         }
     }
 
@@ -183,6 +189,7 @@ mod tests {
             file: None,
             agents: 1,
             started_at: 1,
+            repository: Some("https://github.com/me/client".to_owned()),
         };
         let settings = Settings::default().with(serde_json::from_str(
             r#"{"clawdstageButton":true,"customButton":true,"customButtonLabel":"GitHub","customButtonUrl":"https://github.com/me"}"#,
@@ -201,7 +208,15 @@ mod tests {
                 ])
             );
         }
-        let mut hidden = settings;
+        let project = settings.with(serde_json::from_str(r#"{"projectButton":true}"#)?)?;
+        let card = filter(&scene(Skin::Coding), &project, None)
+            .map(|view| compose(view, &project, &mut show, 1))
+            .transpose()?;
+        assert_eq!(
+            serde_json::to_value(card.map(|card| card.activity))?["buttons"][1],
+            json!({ "label": "Client", "url": "https://github.com/me/client" })
+        );
+        let mut hidden = project;
         hidden.hide("client")?;
         assert_eq!(filter(&scene(Skin::Coding), &hidden, None), None);
 

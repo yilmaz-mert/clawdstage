@@ -17,6 +17,8 @@ pub struct View {
     /// Only when there is more than one.
     pub agents: Option<usize>,
     pub started_at: Option<Millis>,
+    /// The public page of the project.
+    pub repository: Option<String>,
 }
 
 /// `None` when nothing about this session may be shown. `profile` is the user's home folder: its name
@@ -31,12 +33,19 @@ pub fn filter(scene: &Scene, settings: &Settings, profile: Option<&str>) -> Opti
     {
         return None;
     }
+    let project = project(home, profile).filter(|_| settings.show_project);
+    // Its address says the name too. That it leads to no hidden one was made sure before anybody asked.
+    let repository = scene
+        .repository
+        .clone()
+        .filter(|_| settings.project_button && project.is_some());
     Some(View {
         skin: scene.skin,
-        project: project(home, profile).filter(|_| settings.show_project),
+        project,
         place: place(scene, home, settings),
         agents: (settings.show_agents && scene.agents > 1).then_some(scene.agents),
         started_at: settings.show_timer.then_some(scene.started_at),
+        repository,
     })
 }
 
@@ -92,6 +101,7 @@ mod tests {
             file: file.map(str::to_owned),
             agents: 1,
             started_at: 5,
+            repository: Some("https://github.com/me/app".to_owned()),
         }
     }
 
@@ -115,6 +125,7 @@ mod tests {
             place: None,
             agents: None,
             started_at: Some(5),
+            repository: None,
         };
         assert_eq!(view, Some(expected));
     }
@@ -135,6 +146,7 @@ mod tests {
             place: None,
             agents: None,
             started_at: None,
+            repository: None,
         };
         assert_eq!(shown(&scene, &off), Some(expected));
     }
@@ -182,6 +194,31 @@ mod tests {
             place(&all(), r"E:\Work\App", Some(r"C:\Users\Me\diary.txt")),
             None
         );
+    }
+
+    /// The address says the name of the project too.
+    #[test]
+    fn the_page_of_a_project_is_shown_only_with_its_name_and_only_if_wanted() {
+        let page = |project_button, show_project, home: &str| {
+            let settings = Settings {
+                project_button,
+                show_project,
+                ..Settings::default()
+            };
+            let scene = Scene {
+                home: Some(home.to_owned()),
+                ..scene(home, None)
+            };
+            shown(&scene, &settings).and_then(|view| view.repository)
+        };
+        let app = r"E:\Work\App";
+        assert_eq!(
+            page(true, true, app).as_deref(),
+            Some("https://github.com/me/app")
+        );
+        assert_eq!(page(false, true, app), None);
+        assert_eq!(page(true, false, app), None);
+        assert_eq!(page(true, true, r"C:\Users\Me"), None);
     }
 
     #[test]

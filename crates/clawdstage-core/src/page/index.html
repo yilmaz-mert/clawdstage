@@ -94,6 +94,10 @@
             <span><b data-text="clawdstageButton"></b><small data-text="clawdstageButtonHint"></small></span>
             <input type="checkbox" role="switch" data-setting="clawdstageButton">
           </label>
+          <label class="row" data-look="buttons">
+            <span><b data-text="projectButton"></b><small data-text="projectButtonHint"></small></span>
+            <input type="checkbox" role="switch" data-setting="projectButton">
+          </label>
           <div data-look="buttons" role="group" aria-labelledby="own-title">
             <label class="row">
               <span><b id="own-title" data-text="ownButton"></b><small data-text="ownButtonHint"></small></span>
@@ -101,7 +105,7 @@
             </label>
             <div class="fields">
               <label for="own-label" data-text="ownLabel"></label>
-              <input id="own-label" autocomplete="off" maxlength="32">
+              <input id="own-label" autocomplete="off" maxlength="32" placeholder="My GitHub">
               <label for="own-url" data-text="ownUrl"></label>
               <input id="own-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://">
               <small id="own-unsaved" data-text="unsaved" hidden></small>

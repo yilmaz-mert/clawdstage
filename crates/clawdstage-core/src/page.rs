@@ -45,6 +45,7 @@ const TEXTS: &str = include_str!("page/texts.json");
 
 /// A made-up project for the example.
 const EXAMPLE: &str = r"C:\Projects\my-project";
+const EXAMPLE_PAGE: &str = "https://github.com/example/my-project";
 const EXAMPLE_AGE: Millis = 754_000;
 
 /// The place on this PC, before anybody serves it.
@@ -323,6 +324,7 @@ fn example(desk: &Desk, settings: &Settings, skin: Skin, turn: u32) -> AppResult
         file: Some(format!(r"{EXAMPLE}\src\cards\deck.rs")),
         agents: if skin == Skin::Swarm { 3 } else { 1 },
         started_at: desk.opened.saturating_sub(EXAMPLE_AGE),
+        repository: Some(EXAMPLE_PAGE.to_owned()),
     };
     let Some(view) = filter(&scene, &settings, None) else {
         return Ok(None);
@@ -754,6 +756,18 @@ mod tests {
         );
         assert_eq!(state["settings"]["customButtonLabel"], "GitHub");
         assert_eq!(state["settings"].get("clawdstageButton"), None);
+
+        let project = r#"{"settings":{"projectButton":true}}"#;
+        assert_eq!(visitor.good("POST /api/change", project).await?.0, "200");
+        let (_, state) = visitor.good("GET /api/state/coding/0", "").await?;
+        assert_eq!(state["settings"]["projectButton"], true);
+        assert_eq!(
+            state["example"]["buttons"],
+            json!([
+                { "label": "my-project", "url": "https://github.com/example/my-project" },
+                { "label": "GitHub", "url": "https://github.com/me" }
+            ])
+        );
 
         let before = std::fs::read_to_string(&file)?;
         for bad in [

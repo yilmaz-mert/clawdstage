@@ -11,9 +11,19 @@ use crate::{
     AppResult,
     event::{Millis, StageEvent},
     presence::{Card, Show, compose, filter},
+    repository::{Link, Wanted},
     settings::Settings,
     state::{Scene, Stage},
 };
+
+/// What the engine says to the others.
+pub struct Out {
+    pub cards: watch::Sender<Option<Card>>,
+    /// The ones seen since the consent, for the user's own eyes.
+    pub projects: watch::Sender<Vec<String>>,
+    /// The project whose public page would be on the card. Never one that is not to be shown.
+    pub wanted: watch::Sender<Option<Wanted>>,
+}
 
 pub fn now() -> Millis {
     SystemTime::now()
@@ -33,14 +43,16 @@ pub fn now() -> Millis {
 /// `new_look` makes the one who asks the agents' own files what the events leave out, first at the start: a
 /// session may be open already. Without a session there is nothing to ask and no clock to watch: the task
 /// sleeps until the next event.
+///
+/// `links` answers what `out.wanted` asks. No card waits for that.
 pub async fn run<L: FnMut() -> Vec<StageEvent>>(
     mut settings: watch::Receiver<Settings>,
     mut show: Show,
     new_look: impl Fn() -> L,
     mut events: mpsc::Receiver<StageEvent>,
     mut paused: watch::Receiver<bool>,
-    cards: watch::Sender<Option<Card>>,
-    projects: watch::Sender<Vec<String>>,
+    mut links: watch::Receiver<Option<Link>>,
+    out: Out,
 ) -> AppResult<()> {
     loop {
         while !settings.borrow_and_update().manage_hooks {
@@ -48,7 +60,7 @@ pub async fn run<L: FnMut() -> Vec<StageEvent>>(
                 // Whoever has not noticed yet that the hooks are gone still reports.
                 event = events.recv() => if event.is_none() { return Ok(()) },
                 changed = settings.changed() => if changed.is_err() { return Ok(()) },
-                () = cards.closed() => return Ok(()),
+                () = out.cards.closed() => return Ok(()),
             }
         }
         let goes_on = follow(
@@ -57,15 +69,17 @@ pub async fn run<L: FnMut() -> Vec<StageEvent>>(
             new_look(),
             &mut events,
             &mut paused,
-            &cards,
-            &projects,
+            &mut links,
+            &out,
         )
         .await?;
         if !goes_on {
             return Ok(());
         }
-        cards.send_if_modified(|card| card.take().is_some());
-        projects.send_if_modified(|known| !std::mem::take(known).is_empty());
+        out.wanted.send_if_modified(|asked| asked.take().is_some());
+        out.cards.send_if_modified(|card| card.take().is_some());
+        out.projects
+            .send_if_modified(|known| !std::mem::take(known).is_empty());
     }
 }
 
@@ -76,8 +90,8 @@ async fn follow(
     mut look: impl FnMut() -> Vec<StageEvent>,
     events: &mut mpsc::Receiver<StageEvent>,
     paused: &mut watch::Receiver<bool>,
-    cards: &watch::Sender<Option<Card>>,
-    projects: &watch::Sender<Vec<String>>,
+    links: &mut watch::Receiver<Option<Link>>,
+    out: &Out,
 ) -> AppResult<bool> {
     let mut stage = Stage::new(0);
     let mut choices = settings.borrow_and_update().clone();
@@ -104,7 +118,17 @@ async fn follow(
                     Ok(()) => false,
                     Err(_) => return Ok(false),
                 },
-                () = cards.closed() => return Ok(false),
+                () = async {
+                    while links.changed().await.is_ok() {
+                        // One that nobody asks for any more is no reason to do anything.
+                        if out.wanted.borrow().is_some() {
+                            return;
+                        }
+                    }
+                    // Nobody looks pages up. The rest goes on.
+                    std::future::pending().await
+                } => false,
+                () = out.cards.closed() => return Ok(false),
             };
         if !settings.borrow().manage_hooks {
             return Ok(true);
@@ -128,14 +152,39 @@ async fn follow(
         let idle = Millis::from(choices.hide_idle_minutes) * 60_000;
         stage.set_hide_idle_after((idle > 0).then_some(idle));
         let hidden = *paused.borrow_and_update();
-        let card = stage
+        let mut scene = stage
             .scene(now, |scene| visible(scene).is_some())
-            .filter(|_| !hidden)
+            .filter(|_| !hidden);
+        let wanted = scene
+            .as_ref()
+            .filter(|scene| {
+                choices.project_button && visible(scene).is_some_and(|view| view.project.is_some())
+            })
+            .and_then(|scene| scene.home.clone())
+            .map(|home| Wanted {
+                home,
+                stealth: choices.stealth.clone(),
+            });
+        if let Some(scene) = &mut scene {
+            scene.repository = links
+                .borrow_and_update()
+                .as_ref()
+                .filter(|link| Some(&link.wanted) == wanted.as_ref())
+                .map(|link| link.url.clone());
+        }
+        out.wanted.send_if_modified(|asked| {
+            let changed = *asked != wanted;
+            if changed {
+                *asked = wanted;
+            }
+            changed
+        });
+        let card = scene
             .and_then(|scene| visible(&scene))
             .map(|view| compose(view, &choices, show, now))
             .transpose()?
             .map(|card| Card { taken_back, ..card });
-        cards.send_if_modified(|current| {
+        out.cards.send_if_modified(|current| {
             let changed = *current != card;
             if changed {
                 *current = card;
@@ -151,7 +200,7 @@ async fn follow(
                 .unwrap_or(next)
         });
         let homes = stage.homes();
-        projects.send_if_modified(|known| {
+        out.projects.send_if_modified(|known| {
             let changed = known.as_slice() != homes;
             if changed {
                 *known = homes.to_vec();
@@ -185,6 +234,16 @@ mod tests {
             agent: None,
             cwd: Some(format!(r"E:\{session}")),
             kind,
+        }
+    }
+
+    fn link(home: &str, stealth: &[&str]) -> Link {
+        Link {
+            wanted: Wanted {
+                home: home.to_owned(),
+                stealth: stealth.iter().map(|&entry| entry.to_owned()).collect(),
+            },
+            url: "https://github.com/me/x".to_owned(),
         }
     }
 
@@ -223,8 +282,12 @@ mod tests {
                 },
                 events,
                 paused,
-                cards,
-                projects,
+                watch::channel(None).1,
+                Out {
+                    cards,
+                    projects,
+                    wanted: watch::Sender::new(None),
+                },
             )
             .await
         });
@@ -312,8 +375,12 @@ mod tests {
             move || look.clone(),
             events,
             paused,
-            cards,
-            watch::Sender::new(Vec::new()),
+            watch::channel(None).1,
+            Out {
+                cards,
+                projects: watch::Sender::new(Vec::new()),
+                wanted: watch::Sender::new(None),
+            },
         ));
         let after = async |seconds| {
             tokio::time::sleep(Duration::from_secs(seconds)).await;
@@ -361,6 +428,8 @@ mod tests {
         card: watch::Receiver<Option<Card>>,
         projects: watch::Receiver<Vec<String>>,
         paused: watch::Sender<bool>,
+        asked: watch::Receiver<Option<Wanted>>,
+        links: watch::Sender<Option<Link>>,
     }
 
     impl Watched {
@@ -373,6 +442,8 @@ mod tests {
             let (cards, card) = watch::channel(None);
             let (found, projects) = watch::channel(Vec::new());
             let (pause, paused) = watch::channel(false);
+            let (ask, asked) = watch::channel(None);
+            let (links, linked) = watch::channel(None);
             let watched = Self {
                 looks: Arc::clone(&looks),
                 folder,
@@ -381,6 +452,8 @@ mod tests {
                 card,
                 projects,
                 paused: pause,
+                asked,
+                links,
             };
             for name in open {
                 watched.open(name)?;
@@ -399,8 +472,12 @@ mod tests {
                 },
                 heard,
                 paused,
-                cards,
-                found,
+                linked,
+                Out {
+                    cards,
+                    projects: found,
+                    wanted: ask,
+                },
             ));
             Ok(watched)
         }
@@ -522,6 +599,116 @@ mod tests {
             assert_eq!(watched.after(MINUTE).await, (None, Vec::new(), 0));
             assert!(!card.has_changed().unwrap_or(true), "not even for a moment");
         }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_page_of_the_shown_project_and_of_no_other_is_on_the_card() -> AppResult<()> {
+        let settings = Settings {
+            project_button: true,
+            ..agreed()
+        };
+        let watched = Watched::start(settings, &["open"])?;
+        let buttons = async || {
+            watched.after(MOMENT).await;
+            let card = watched.card.borrow().clone();
+            card.map(|card| card.activity.buttons.len())
+        };
+        let link = |home: &str| watched.links.send_replace(Some(link(home, &[])));
+        // The card does not wait for the answer.
+        assert_eq!(buttons().await, Some(0));
+        let asked = || watched.asked.borrow().clone();
+        assert_eq!(
+            asked().map(|wanted| wanted.home).as_deref(),
+            Some(r"E:\open")
+        );
+        link(r"E:\other");
+        assert_eq!(buttons().await, Some(0));
+        link(r"E:\open");
+        assert_eq!(buttons().await, Some(1));
+        watched.links.send_replace(None);
+        assert_eq!(buttons().await, Some(0), "it has become private");
+        link(r"E:\open");
+        assert_eq!(buttons().await, Some(1));
+        // The hidden one may have the same repository.
+        watched
+            .choose
+            .send_modify(|settings| settings.stealth = vec!["client".to_owned()]);
+        assert_eq!(buttons().await, Some(0));
+        assert_eq!(
+            asked().map(|wanted| wanted.stealth),
+            Some(vec!["client".to_owned()])
+        );
+        watched.agree(false);
+        assert_eq!(buttons().await, None);
+        assert_eq!(*watched.asked.borrow(), None);
+        Ok(())
+    }
+
+    /// Its page is taken back when a session ends. That must not take the place of a look for the next one.
+    #[tokio::test(start_paused = true)]
+    async fn the_looks_after_an_end_are_as_many_with_the_button() -> AppResult<()> {
+        let mut looks = Vec::new();
+        for project_button in [false, true] {
+            let settings = Settings {
+                project_button,
+                ..agreed()
+            };
+            let watched = Watched::start(settings, &[])?;
+            watched.hears("open").await?;
+            watched.after(MOMENT).await;
+            let link = link(r"E:\open", &[]);
+            watched.links.send_replace(project_button.then_some(link));
+            watched.after(MOMENT).await;
+            watched
+                .events
+                .send(event("open", EventKind::Ended))
+                .await
+                .map_err(|_| AppError::DiscordTimeout)?;
+            watched.after(MOMENT).await;
+            assert_eq!(*watched.asked.borrow(), None);
+            if project_button {
+                watched.links.send_replace(None);
+            }
+            looks.push(watched.after(MINUTE).await.2);
+        }
+        assert_eq!(looks[0], looks[1]);
+        assert!(looks[0] > 0);
+        Ok(())
+    }
+
+    /// Not even GitHub hears of a project that is not to be shown.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_is_asked_about_what_is_not_shown() -> AppResult<()> {
+        let wanted = || Settings {
+            project_button: true,
+            ..agreed()
+        };
+        for settings in [
+            agreed(),
+            Settings {
+                show_project: false,
+                ..wanted()
+            },
+            Settings {
+                stealth: vec!["open".to_owned()],
+                ..wanted()
+            },
+            Settings {
+                manage_hooks: false,
+                ..wanted()
+            },
+        ] {
+            let watched = Watched::start(settings.clone(), &["open"])?;
+            watched.after(MINUTE).await;
+            assert!(!watched.asked.has_changed().unwrap_or(true), "{settings:?}");
+        }
+        let watched = Watched::start(wanted(), &[])?;
+        watched.paused.send_replace(true);
+        watched.after(MOMENT).await;
+        watched.hears("open").await?;
+        watched.after(MINUTE).await;
+        assert!(!watched.asked.has_changed().unwrap_or(true), "paused");
         Ok(())
     }
 }

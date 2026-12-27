@@ -1,7 +1,10 @@
-//! Whether a program still runs.
+//! Other programs: whether one still runs, and how to start one.
 
 use clawdstage_core::event::Millis;
 use winsafe::{HPROCESS, co};
+
+/// Or a console would flash up under the program that has none.
+pub const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The exit code of a process that has not ended.
 const STILL_ACTIVE: u32 = 259;

@@ -24,7 +24,7 @@ name = "clawdstage_app"
 
 [dependencies]
 clawdstage-core.workspace = true
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["process", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 # Windows itself, without `unsafe` on our side: icon, menu, registry.

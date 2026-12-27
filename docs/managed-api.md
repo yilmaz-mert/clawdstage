@@ -126,7 +126,7 @@ Cheap enough to ask once a second while somebody is looking.
 
 (`settings` and `live` are shortened here.)
 
-- `live`: the card as it is sent to Discord, in Discord's own field names, or `null`. `buttons`, a list of `{"label", "url"}`, is there only if the user wants any. If Discord refuses a card, it is tried again without its buttons and then without its picture too, and buttons that were refused are left off the next cards; `live` and `delivery` do not tell.
+- `live`: the card as it is sent to Discord, in Discord's own field names, or `null`. `buttons`, a list of `{"label", "url"}`, is there only if there are any: two at most, in the order ClawdStage, project, the user's own. The one of the project can come a few seconds after the card. If Discord refuses a card, it is tried again without its buttons and then without its picture too, and buttons that were refused are left off the next cards; `live` and `delivery` do not tell.
 - `delivery`: what became of it.
   - `offline`: Discord does not answer, or there has been no card yet.
   - `unknownApplication`: Discord does not accept `discordClientId`.
@@ -163,13 +163,16 @@ Every field is optional. A request that is refused with 400 changes nothing.
   | `language` | `"en"`, `"tr"`, `null` for the browser's | `null` |
   | `discordClientId` | 17 to 20 digits, `null` or `""` for ClawdStage's own | `null` |
   | `clawdstageButton` | boolean: a button on the card that leads to ClawdStage on GitHub | `false` |
+  | `projectButton` | boolean: a button with the name of the shown project that leads to it on GitHub, if everybody can open that page | `false` |
   | `customButton` | boolean: a button of the user's own, which needs the next two | `false` |
   | `customButtonLabel` | text of 2 to 32 UTF-16 units, `null` or `""` for none | `null` |
   | `customButtonUrl` | complete `https://` address, `null` or `""` for none | `null` |
 
-  `language`, `discordClientId`, `customButtonLabel` and `customButtonUrl` are left out of `GET /api/state` while they are `null`, `hideIdleMinutes` while it is `0`, and the two buttons while they are `false`. v0.0.3 and earlier do not know `hideIdleMinutes` and the four for the buttons: once one of them is saved with another value, they do not start.
+  `language`, `discordClientId`, `customButtonLabel` and `customButtonUrl` are left out of `GET /api/state` while they are `null`, `hideIdleMinutes` while it is `0`, and the three buttons while they are `false`. v0.0.3 and earlier do not know `hideIdleMinutes` and the five for the buttons: once one of them is saved with another value, they do not start.
 
-  An address for a button has at most 512 bytes and only the characters of RFC 3986, so others have to be encoded (`xn--…`, `%C3%A7`), and holds no user name or password: the card is public. A label or address that is not good is refused with `badButton`, also while the button is off, and so is `customButton` without both of them. v0.0.5 and earlier know none of the four and show no buttons.
+  An address for a button has at most 512 bytes and only the characters of RFC 3986, so others have to be encoded (`xn--…`, `%C3%A7`), and holds no user name or password: the card is public. A label or address that is not good is refused with `badButton`, also while the button is off, and so is `customButton` without both of them. v0.0.5 and earlier know none of the five and show no buttons.
+
+  With `projectButton` on, ClawdStage looks for the remote `origin` in the Git settings of the project and asks `api.github.com`, without any account, whether that repository is public. It is all that ClawdStage itself asks the internet, and it never asks about a project that is hidden or whose name is not on the card. A repository counts as hidden, wherever it is worked on, if its Git settings lie in a hidden folder, if an entry of `stealth` is the full path of a clone or working copy with the same address on GitHub, or if a hidden bare name is in its address. Another clone is not recognised if only a folder above the hidden one is an entry, or if its `origin` is written with an SSH alias or an old name of the repository.
 
   `port`, `manageHooks` and `stealth` are not changed here.
 - `hide`: a full path hides everything below it, a bare name every folder called so. `unhide` takes an entry exactly as it stands in `settings.stealth`.
