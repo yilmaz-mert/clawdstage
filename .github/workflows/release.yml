@@ -1,6 +1,7 @@
 # A tag `v<version of Cargo.toml>` becomes a GitHub Release: the program for people, the one for Vanta Deck
-# (docs/managed-api.md), the licences of what is inside them, checksums, and the signed `clawdstage.json` by
-# which Vanta Deck finds the new version. No cache, so nothing older can end up in a release.
+# (docs/managed-api.md), the licences of what is inside them, checksums, the signed `clawdstage.json` by
+# which Vanta Deck finds the new version, and the manifests for Scoop and WinGet, which are handed in there
+# by hand (docs/packaging.md). No cache, so nothing older can end up in a release.
 #
 # It is public at once: there is no draft. The build sees no secret. The signing key belongs to the
 # environment `release`, which only the last job has, and only its signing step sees it. Only that job may
@@ -94,6 +95,10 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: node scripts/release-manifest.mjs write "$env:TAG" dist
+      - name: Describe the program for Scoop and WinGet
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/packages.mjs write "$env:TAG" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -144,6 +149,7 @@ jobs:
       - name: Check the signature and the files
         run: |
           node scripts/release-manifest.mjs check "$TAG" dist
+          node scripts/packages.mjs check "$TAG" dist
           cd dist
           sha256sum --check --strict SHA256SUMS.txt
       - name: Release
@@ -158,4 +164,9 @@ jobs:
             dist/RUST-STANDARD-LIBRARY-LICENSES.html \
             dist/SHA256SUMS.txt \
             dist/clawdstage.json \
-            dist/clawdstage.json.sig
+            dist/clawdstage.json.sig \
+            dist/clawdstage.scoop.json \
+            dist/yilmaz-mert.ClawdStage.yaml \
+            dist/yilmaz-mert.ClawdStage.installer.yaml \
+            dist/yilmaz-mert.ClawdStage.locale.en-US.yaml \
+            dist/yilmaz-mert.ClawdStage.locale.tr-TR.yaml

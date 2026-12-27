@@ -7,7 +7,7 @@ Windows-only Rust app that shows coding-agent activity as Discord Rich Presence.
 ./scripts/cargo.ps1 fmt --all --check
 ./scripts/cargo.ps1 clippy --workspace --all-targets '--' -D warnings
 ./scripts/cargo.ps1 test --workspace
-node --test "scripts/*.test.mjs"                                          # the release script
+node --test "scripts/*.test.mjs"                                          # the release scripts
 ./scripts/cargo.ps1 run -p spritegen '--' pictures assets/v1              # redraw the GIFs
 ./scripts/cargo.ps1 run -p spritegen '--' icons crates/clawdstage/icons   # redraw the icons
 ./scripts/licences.ps1 target/licences                                    # licences for a release
@@ -20,6 +20,7 @@ Quote the `'--'`: PowerShell drops a bare one. Plain `cargo` may fail with `LNK1
 - `docs/managed-api.md`: the contract with programs that run `clawdstage-cli managed`. A change to the API, the greeting on stdout or the way it ends is a change to this file, and may break them.
 - `.github/workflows/release.yml`: a tag `v<version>` becomes a GitHub Release. The tag has to be the version of `Cargo.toml`. It is public at once. Published files are never replaced: Vanta Deck checks their checksums.
 - `scripts/release-manifest.mjs`: writes `clawdstage.json`, by which Vanta Deck finds a new version, and checks its signature against `release.pub` before anything is published. The private key is never in this repository; the workflow gets it as a secret of the GitHub environment `release`. Never ask for it, look for it or print it.
+- `scripts/packages.mjs`: writes the manifests for Scoop and WinGet that every release carries. They are handed in there by hand: `docs/packaging.md`.
 - `crates/clawdstage`: two programs around one library. `clawdstage` is the icon by the clock (`tray.rs`, no console, logs to a file); `clawdstage-cli` is the same work in a terminal.
 - `tools/spritegen`: draws the animated GIFs and the icons.
 
