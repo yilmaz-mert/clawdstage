@@ -25,6 +25,10 @@ let drawn = {};
 let language = BROWSER;
 // The fields of the user's own button hold something that was not saved.
 let unsaved = false;
+// That button is switched on, but has no address to lead to yet.
+let opened = false;
+// Only the last attempt to save it counts.
+let attempt = 0;
 // The address that the text of that button was last held against.
 let named = null;
 
@@ -139,7 +143,6 @@ function draw() {
   const card = scene === "live" ? state.live : state.example;
   $("stage").classList.toggle("empty", !card);
   if (card) drawCard(card);
-  $("buttons-note").hidden = !card?.buttons;
   text($("status"), status());
   text($("pause"), state.paused ? t("resume") : t("pause"));
   $("another").hidden = scene === "live";
@@ -172,12 +175,21 @@ function draw() {
   $("language").value = settings.language ?? "";
   // Not while it is being typed.
   if (document.activeElement !== $("app")) $("app").value = settings.discordClientId ?? "";
-  $("own").checked = settings.customButton;
+  const page = settings.projectButton && (settings.showProject ? state.projectPage : "nameless");
+  $("project-page").hidden = !page;
+  if (page) text($("project-page"), page === "nameless" ? t("needsName") : t(`projectPage.${page}`));
+  if (!unsaved && settings.customButtonUrl) opened = false;
+  $("own").checked = settings.customButton || opened;
+  $("own-fields").hidden = !$("own").checked;
   $("own-unsaved").hidden = !unsaved || saving > 0;
   // The address may have been saved elsewhere.
   if (!unsaved) named = null;
   for (const [id, value] of [["own-label", settings.customButtonLabel], ["own-url", settings.customButtonUrl]]) {
-    if (!unsaved && document.activeElement !== $(id)) $(id).value = value ?? "";
+    const field = $(id);
+    const typing = document.activeElement === field && field.value !== (field.dataset.drawn ?? "");
+    if (unsaved || typing) continue;
+    if (field.value !== (value ?? "")) field.value = value ?? "";
+    field.dataset.drawn = field.value;
   }
 
   list("entries", settings.stealth, (entry) =>
@@ -318,14 +330,20 @@ function nameOwn() {
 }
 
 async function saveOwn() {
+  const customButtonLabel = $("own-label").value.trim();
+  const customButtonUrl = address($("own-url").value.trim());
+  const mine = ++attempt;
   unsaved = true;
-  unsaved = !(await change({
-    settings: {
-      customButton: $("own").checked,
-      customButtonLabel: $("own-label").value,
-      customButtonUrl: address($("own-url").value.trim()),
-    },
-  }));
+  // There is no button without an address. Without a text as well, the one from before is forgotten.
+  if (customButtonUrl || !customButtonLabel) {
+    opened = true;
+    const saved = await change({
+      settings: { customButton: customButtonUrl !== "", customButtonLabel, customButtonUrl },
+    });
+    if (mine !== attempt) return;
+    unsaved = !saved;
+    if (saved && customButtonUrl) opened = false;
+  }
   $("own-unsaved").hidden = !unsaved;
 }
 $("own-label").addEventListener("change", saveOwn);
@@ -333,12 +351,17 @@ $("own-url").addEventListener("change", () => {
   nameOwn();
   saveOwn();
 });
-$("own").addEventListener("change", async (event) => {
-  // Off is always possible, whatever stands in the fields.
-  if (!event.target.checked) return change({ settings: { customButton: false } });
+$("own").addEventListener("change", (event) => {
+  opened = event.target.checked;
+  if (!opened) {
+    attempt += 1;
+    unsaved = false;
+    return change({ settings: { customButton: false } });
+  }
+  $("own-fields").hidden = false;
+  if (!$("own-url").value.trim()) return $("own-url").focus();
   nameOwn();
-  await saveOwn();
-  if (unsaved) ["own-label", "own-url"].map($).find((field) => !field.value.trim())?.focus();
+  return saveOwn();
 });
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();

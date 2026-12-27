@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Serialize;
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until},
@@ -39,11 +40,35 @@ pub enum Answer {
     Unknown,
 }
 
-/// The address of the public page that was wanted.
+/// What was found out, and about what.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Link {
+pub struct Found {
     pub wanted: Wanted,
-    pub url: String,
+    pub answer: Answer,
+}
+
+/// What the user is told about the page of the shown project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Lookup {
+    Asking,
+    Public,
+    None,
+    Unknown,
+}
+
+impl Lookup {
+    /// `None` while nobody wants to know.
+    pub fn of(wanted: Option<&Wanted>, found: Option<&Found>) -> Option<Self> {
+        let wanted = wanted?;
+        let found = found.filter(|found| found.wanted == *wanted);
+        Some(match found.map(|found| &found.answer) {
+            None => Self::Asking,
+            Some(Answer::Public(_)) => Self::Public,
+            Some(Answer::None) => Self::None,
+            Some(Answer::Unknown) => Self::Unknown,
+        })
+    }
 }
 
 /// Looks up the page of whichever project is asked for. `ask` may take its time: nobody waits for it but
@@ -51,14 +76,14 @@ pub struct Link {
 /// Runs until nobody asks any more.
 pub async fn follow<F: Future<Output = Answer>>(
     mut asked: watch::Receiver<Option<Wanted>>,
-    links: watch::Sender<Option<Link>>,
+    found: watch::Sender<Option<Found>>,
     ask: impl Fn(Wanted) -> F,
 ) {
     let mut known: Vec<(Wanted, Answer, Instant)> = Vec::new();
     loop {
         let wanted = asked.borrow_and_update().clone();
         let mut end = None;
-        let mut link = None;
+        let mut latest = None;
         if let Some(wanted) = wanted {
             let now = Instant::now();
             known.retain(|(_, _, end)| *end > now);
@@ -76,15 +101,13 @@ pub async fn follow<F: Future<Output = Answer>>(
                 continue;
             };
             end = Some(*until);
-            if let Answer::Public(url) = answer {
-                let url = url.clone();
-                link = Some(Link { wanted, url });
-            }
+            let answer = answer.clone();
+            latest = Some(Found { wanted, answer });
         }
-        links.send_if_modified(|current| {
-            let changed = *current != link;
+        found.send_if_modified(|current| {
+            let changed = *current != latest;
             if changed {
-                *current = link;
+                *current = latest;
             }
             changed
         });
@@ -396,7 +419,7 @@ mod tests {
 
     struct Fake {
         asked: watch::Sender<Option<Wanted>>,
-        links: watch::Receiver<Option<Link>>,
+        found: watch::Receiver<Option<Found>>,
         answers: watch::Sender<Answer>,
         times: Arc<AtomicU32>,
     }
@@ -405,7 +428,7 @@ mod tests {
         /// Each answer takes three seconds.
         fn start() -> Self {
             let (asked, homes) = watch::channel(None);
-            let (tell, links) = watch::channel(None);
+            let (tell, found) = watch::channel(None);
             let answers = watch::Sender::new(Answer::Public(PAGE.to_owned()));
             let times = Arc::new(AtomicU32::new(0));
             let (count, answer) = (Arc::clone(&times), answers.subscribe());
@@ -419,7 +442,7 @@ mod tests {
             }));
             Self {
                 asked,
-                links,
+                found,
                 answers,
                 times,
             }
@@ -432,7 +455,8 @@ mod tests {
         /// The known page, and how often somebody was asked meanwhile.
         async fn after(&self, seconds: u64) -> (Option<String>, u32) {
             sleep(Duration::from_millis(seconds * 1_000 + 1)).await;
-            let link = self.links.borrow().clone();
+            let link = self.found.borrow().clone();
+            let link = link.filter(|found| matches!(found.answer, Answer::Public(_)));
             (
                 link.map(|link| link.wanted.home),
                 self.times.swap(0, Relaxed),

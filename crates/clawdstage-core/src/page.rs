@@ -26,6 +26,7 @@ use crate::{
     event::Millis,
     paths,
     presence::{Card, Delivery, Show, compose, filter},
+    repository::{Found, Lookup, Wanted},
     server::{new_token, same_secret},
     settings::{Settings, Store},
     sources::claude::install::Obstacle,
@@ -80,6 +81,9 @@ pub struct Wires {
     pub live: watch::Receiver<Option<Card>>,
     pub delivery: watch::Receiver<Delivery>,
     pub projects: watch::Receiver<Vec<String>>,
+    /// The project whose public page is wanted for the card, and what was found out last.
+    pub wanted: watch::Receiver<Option<Wanted>>,
+    pub found: watch::Receiver<Option<Found>>,
     /// Why Claude Code will not call us.
     pub problems: Box<dyn Fn() -> Vec<Obstacle> + Send + Sync>,
 }
@@ -278,6 +282,10 @@ fn describe(desk: &Desk) -> Map<String, Value> {
         .borrow()
         .as_ref()
         .map(|card| card.activity.clone());
+    let lookup = Lookup::of(
+        wires.wanted.borrow().as_ref(),
+        wires.found.borrow().as_ref(),
+    );
     let projects: Vec<Value> = wires
         .projects
         .borrow()
@@ -303,6 +311,7 @@ fn describe(desk: &Desk) -> Map<String, Value> {
         ("delivery", json!(*wires.delivery.borrow())),
         ("live", json!(live)),
         ("projects", json!(projects)),
+        ("projectPage", json!(lookup)),
         ("problems", json!((wires.problems)())),
     ]
     .into_iter()
@@ -424,6 +433,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::repository::Answer;
     use crate::verbs::CustomVerbs;
 
     struct Visitor {
@@ -433,6 +443,8 @@ mod tests {
         paused: watch::Receiver<bool>,
         hooks: watch::Receiver<bool>,
         stopped: watch::Receiver<bool>,
+        wanted: watch::Sender<Option<Wanted>>,
+        found: watch::Sender<Option<Found>>,
         folder: tempfile::TempDir,
     }
 
@@ -464,6 +476,8 @@ mod tests {
                 hooks: hooks.subscribe(),
                 stopped: stop.subscribe(),
                 paused: paused.subscribe(),
+                wanted: watch::Sender::new(None),
+                found: watch::Sender::new(None),
                 folder,
             };
             let wires = Wires {
@@ -484,6 +498,8 @@ mod tests {
                 live: watch::channel(None).1,
                 delivery: watch::channel(Delivery::Offline).1,
                 projects: watch::channel(vec![r"E:\Work\App".to_owned()]).1,
+                wanted: visitor.wanted.subscribe(),
+                found: visitor.found.subscribe(),
                 problems: Box::new(|| vec![Obstacle::AllHooksOff]),
             };
             tokio::spawn(page.serve(wires, Show::new(CustomVerbs::None, 1)));
@@ -671,6 +687,39 @@ mod tests {
         Ok(())
     }
 
+    /// So that the page can say why there is no button.
+    #[tokio::test]
+    async fn what_became_of_the_question_for_the_project_is_told() -> AppResult<()> {
+        let visitor = Visitor::start()?;
+        let told = async || {
+            let (_, state) = visitor.good("GET /api/state", "").await?;
+            AppResult::Ok(state["projectPage"].clone())
+        };
+        let wanted = |home: &str| Wanted {
+            home: home.to_owned(),
+            stealth: Vec::new(),
+        };
+        assert_eq!(told().await?, json!(null));
+        visitor.wanted.send_replace(Some(wanted(r"E:\a")));
+        assert_eq!(told().await?, json!("asking"));
+        let url = "https://github.com/me/a".to_owned();
+        for (answer, expected) in [
+            (Answer::Public(url), "public"),
+            (Answer::None, "none"),
+            (Answer::Unknown, "unknown"),
+        ] {
+            let wanted = wanted(r"E:\a");
+            visitor.found.send_replace(Some(Found { wanted, answer }));
+            assert_eq!(told().await?, json!(expected));
+        }
+        // The answer for another project says nothing about this one.
+        visitor.wanted.send_replace(Some(wanted(r"E:\b")));
+        assert_eq!(told().await?, json!("asking"));
+        visitor.wanted.send_replace(None);
+        assert_eq!(told().await?, json!(null));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn another_program_gets_the_state_without_the_example() -> AppResult<()> {
         let visitor = Visitor::start_with(None)?;
@@ -689,6 +738,7 @@ mod tests {
             "delivery": "offline",
             "live": null,
             "projects": [{ "path": r"E:\Work\App", "name": "App", "hidden": false }],
+            "projectPage": null,
             "problems": ["allHooksOff"],
         });
         assert_eq!(state, expected);
@@ -868,6 +918,15 @@ mod tests {
                     Obstacle::AllHooksOff,
                     Obstacle::AddressNotAllowed,
                     Obstacle::Unreadable
+                ]),
+            ),
+            (
+                "projectPage",
+                json!([
+                    Lookup::Asking,
+                    Lookup::Public,
+                    Lookup::None,
+                    Lookup::Unknown
                 ]),
             ),
             (

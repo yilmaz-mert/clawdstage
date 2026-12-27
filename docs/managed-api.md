@@ -120,6 +120,7 @@ Cheap enough to ask once a second while somebody is looking.
   "delivery": "done",
   "live": { "type": 0, "details": "Combing… ✻", "state": "my-project" },
   "projects": [{ "path": "C:\\Projects\\my-project", "name": "my-project", "hidden": false }],
+  "projectPage": null,
   "problems": []
 }
 ```
@@ -134,6 +135,7 @@ Cheap enough to ask once a second while somebody is looking.
   - `done`: Discord shows `live`.
   - `refused`: Discord did not accept this card and shows none.
 - `projects`: the ones seen since the start, or since the consent was given if that was later. For the user's own eyes; do not store or send them.
+- `projectPage`: what ClawdStage knows about the public GitHub page of the project on the card: `asking`, `public`, `none` (none was found that everybody can open, or it belongs to a hidden project) or `unknown` (GitHub did not answer or refused to; it is asked again after five minutes). `null` while no such page is wanted: `projectButton` is off, there is no card, or the project's name is not on it. v0.0.5 and earlier do not send it.
 - `problems`: what in Claude Code's settings keeps the hooks from working: `allHooksOff`, `addressNotAllowed`, `unreadable`.
 - `autostart`: always `null` in managed mode.
 

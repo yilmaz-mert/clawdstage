@@ -128,8 +128,6 @@ button:hover { border-color: currentColor; }
 .empty .card { display: none; }
 .empty .nothing { display: block; padding-block: 2.75rem; text-align: center; }
 
-.note { position: relative; max-width: 21rem; padding: .75rem .5rem 0; color: #c9c5e0; font-size: .8125rem; text-align: center; }
-.note + .status { padding-top: .75rem; }
 .status { position: relative; padding: 1.25rem; color: #c9c5e0; text-align: center; }
 
 /* What a setting changes lights up on the card while it is pointed at. */
@@ -208,6 +206,7 @@ select, #entry, #app, .fields input {
 
 #app { flex: none; width: 13rem; }
 
+#project-page { margin-top: .25rem; color: var(--ink); }
 .fields { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .5rem 1rem; padding-bottom: .75rem; }
 .fields small { grid-column: 2; }
 

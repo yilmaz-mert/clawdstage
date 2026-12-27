@@ -11,7 +11,7 @@ use crate::{
     AppResult,
     event::{Millis, StageEvent},
     presence::{Card, Show, compose, filter},
-    repository::{Link, Wanted},
+    repository::{Answer, Found, Wanted},
     settings::Settings,
     state::{Scene, Stage},
 };
@@ -44,14 +44,14 @@ pub fn now() -> Millis {
 /// session may be open already. Without a session there is nothing to ask and no clock to watch: the task
 /// sleeps until the next event.
 ///
-/// `links` answers what `out.wanted` asks. No card waits for that.
+/// `found` answers what `out.wanted` asks. No card waits for that.
 pub async fn run<L: FnMut() -> Vec<StageEvent>>(
     mut settings: watch::Receiver<Settings>,
     mut show: Show,
     new_look: impl Fn() -> L,
     mut events: mpsc::Receiver<StageEvent>,
     mut paused: watch::Receiver<bool>,
-    mut links: watch::Receiver<Option<Link>>,
+    mut found: watch::Receiver<Option<Found>>,
     out: Out,
 ) -> AppResult<()> {
     loop {
@@ -69,7 +69,7 @@ pub async fn run<L: FnMut() -> Vec<StageEvent>>(
             new_look(),
             &mut events,
             &mut paused,
-            &mut links,
+            &mut found,
             &out,
         )
         .await?;
@@ -90,7 +90,7 @@ async fn follow(
     mut look: impl FnMut() -> Vec<StageEvent>,
     events: &mut mpsc::Receiver<StageEvent>,
     paused: &mut watch::Receiver<bool>,
-    links: &mut watch::Receiver<Option<Link>>,
+    found: &mut watch::Receiver<Option<Found>>,
     out: &Out,
 ) -> AppResult<bool> {
     let mut stage = Stage::new(0);
@@ -119,7 +119,7 @@ async fn follow(
                     Err(_) => return Ok(false),
                 },
                 () = async {
-                    while links.changed().await.is_ok() {
+                    while found.changed().await.is_ok() {
                         // One that nobody asks for any more is no reason to do anything.
                         if out.wanted.borrow().is_some() {
                             return;
@@ -166,11 +166,14 @@ async fn follow(
                 stealth: choices.stealth.clone(),
             });
         if let Some(scene) = &mut scene {
-            scene.repository = links
+            scene.repository = found
                 .borrow_and_update()
                 .as_ref()
-                .filter(|link| Some(&link.wanted) == wanted.as_ref())
-                .map(|link| link.url.clone());
+                .filter(|found| Some(&found.wanted) == wanted.as_ref())
+                .and_then(|found| match &found.answer {
+                    Answer::Public(url) => Some(url.clone()),
+                    Answer::None | Answer::Unknown => None,
+                });
         }
         out.wanted.send_if_modified(|asked| {
             let changed = *asked != wanted;
@@ -237,13 +240,13 @@ mod tests {
         }
     }
 
-    fn link(home: &str, stealth: &[&str]) -> Link {
-        Link {
+    fn link(home: &str, stealth: &[&str]) -> Found {
+        Found {
             wanted: Wanted {
                 home: home.to_owned(),
                 stealth: stealth.iter().map(|&entry| entry.to_owned()).collect(),
             },
-            url: "https://github.com/me/x".to_owned(),
+            answer: Answer::Public("https://github.com/me/x".to_owned()),
         }
     }
 
@@ -429,7 +432,7 @@ mod tests {
         projects: watch::Receiver<Vec<String>>,
         paused: watch::Sender<bool>,
         asked: watch::Receiver<Option<Wanted>>,
-        links: watch::Sender<Option<Link>>,
+        found: watch::Sender<Option<Found>>,
     }
 
     impl Watched {
@@ -440,10 +443,10 @@ mod tests {
             let (events, heard) = mpsc::channel(8);
             let (choose, settings) = watch::channel(settings);
             let (cards, card) = watch::channel(None);
-            let (found, projects) = watch::channel(Vec::new());
+            let (seen, projects) = watch::channel(Vec::new());
             let (pause, paused) = watch::channel(false);
             let (ask, asked) = watch::channel(None);
-            let (links, linked) = watch::channel(None);
+            let (found, linked) = watch::channel(None);
             let watched = Self {
                 looks: Arc::clone(&looks),
                 folder,
@@ -453,7 +456,7 @@ mod tests {
                 projects,
                 paused: pause,
                 asked,
-                links,
+                found,
             };
             for name in open {
                 watched.open(name)?;
@@ -475,7 +478,7 @@ mod tests {
                 linked,
                 Out {
                     cards,
-                    projects: found,
+                    projects: seen,
                     wanted: ask,
                 },
             ));
@@ -614,7 +617,7 @@ mod tests {
             let card = watched.card.borrow().clone();
             card.map(|card| card.activity.buttons.len())
         };
-        let link = |home: &str| watched.links.send_replace(Some(link(home, &[])));
+        let link = |home: &str| watched.found.send_replace(Some(link(home, &[])));
         // The card does not wait for the answer.
         assert_eq!(buttons().await, Some(0));
         let asked = || watched.asked.borrow().clone();
@@ -626,7 +629,10 @@ mod tests {
         assert_eq!(buttons().await, Some(0));
         link(r"E:\open");
         assert_eq!(buttons().await, Some(1));
-        watched.links.send_replace(None);
+        watched.found.send_replace(Some(Found {
+            answer: Answer::None,
+            ..self::link(r"E:\open", &[])
+        }));
         assert_eq!(buttons().await, Some(0), "it has become private");
         link(r"E:\open");
         assert_eq!(buttons().await, Some(1));
@@ -658,7 +664,7 @@ mod tests {
             watched.hears("open").await?;
             watched.after(MOMENT).await;
             let link = link(r"E:\open", &[]);
-            watched.links.send_replace(project_button.then_some(link));
+            watched.found.send_replace(project_button.then_some(link));
             watched.after(MOMENT).await;
             watched
                 .events
@@ -668,7 +674,7 @@ mod tests {
             watched.after(MOMENT).await;
             assert_eq!(*watched.asked.borrow(), None);
             if project_button {
-                watched.links.send_replace(None);
+                watched.found.send_replace(None);
             }
             looks.push(watched.after(MINUTE).await.2);
         }

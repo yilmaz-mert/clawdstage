@@ -70,15 +70,15 @@ pub async fn run(
     let store = Arc::new(Store::new(places.settings.clone(), settings));
     let keeper = Arc::new(Keeper::new(places, port, token.clone(), Arc::clone(&store)));
     let (stop_asked, mut stop_heard) = watch::channel(false);
-    let (found, projects) = watch::channel(Vec::new());
+    let (seen, projects) = watch::channel(Vec::new());
     let (report_delivery, delivery) = watch::channel(Delivery::Offline);
     let (report, events) = mpsc::channel(256);
     let (cards, desired) = watch::channel(None);
     let (wanted, asked) = watch::channel(None);
-    let (found_link, links) = watch::channel(None);
+    let (find, found) = watch::channel(None);
     let out = Out {
         cards,
-        projects: found,
+        projects: seen,
         wanted,
     };
     let is_paused = outside.paused.subscribe();
@@ -108,6 +108,8 @@ pub async fn run(
         live: desired.clone(),
         delivery,
         projects,
+        wanted: asked.clone(),
+        found: found.clone(),
         // Looked up each time, so that the page notices when the user has mended it.
         problems: Box::new({
             let keeper = Arc::clone(&keeper);
@@ -135,8 +137,8 @@ pub async fn run(
                 // A server that has ended cannot answer while the hooks are taken out.
                 return keeper.take_out().await.and(result);
             }
-            result = engine::run(store.subscribe(), new_show(), new_look, events, is_paused, links, out) => result,
-            () = repository::follow(asked, found_link, github::ask) => Ok(()),
+            result = engine::run(store.subscribe(), new_show(), new_look, events, is_paused, found.clone(), out) => result,
+            () = repository::follow(asked.clone(), find, github::ask) => Ok(()),
             () = show(desired, store.subscribe(), report_delivery, outside.dry_run) => Ok(()),
             () = serve_page(outside.page, wires, new_show()) => Ok(()),
             _ = stop_heard.wait_for(|asked| *asked) => Ok(()),

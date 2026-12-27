@@ -31,7 +31,6 @@
           <div class="buttons" id="buttons"></div>
         </section>
         <p class="card nothing" id="nothing" data-text="noCard"></p>
-        <p class="note" id="buttons-note" data-text="buttonsNote" hidden></p>
         <p class="status" id="status" role="status"></p>
       </header>
 
@@ -90,12 +89,17 @@
               <option value="30"></option>
             </select>
           </label>
+        </section>
+
+        <section aria-labelledby="links">
+          <h2 id="links" data-text="buttons"></h2>
+          <p class="hint" data-text="buttonsHint"></p>
           <label class="row" data-look="buttons">
             <span><b data-text="clawdstageButton"></b><small data-text="clawdstageButtonHint"></small></span>
             <input type="checkbox" role="switch" data-setting="clawdstageButton">
           </label>
           <label class="row" data-look="buttons">
-            <span><b data-text="projectButton"></b><small data-text="projectButtonHint"></small></span>
+            <span><b data-text="projectButton"></b><small data-text="projectButtonHint"></small><small id="project-page" hidden></small></span>
             <input type="checkbox" role="switch" data-setting="projectButton">
           </label>
           <div data-look="buttons" role="group" aria-labelledby="own-title">
@@ -103,7 +107,7 @@
               <span><b id="own-title" data-text="ownButton"></b><small data-text="ownButtonHint"></small></span>
               <input type="checkbox" role="switch" id="own">
             </label>
-            <div class="fields">
+            <div class="fields" id="own-fields" hidden>
               <label for="own-label" data-text="ownLabel"></label>
               <input id="own-label" autocomplete="off" maxlength="32" placeholder="My GitHub">
               <label for="own-url" data-text="ownUrl"></label>
